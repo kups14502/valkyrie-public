@@ -6,16 +6,19 @@ import {
   checkSunrise, hmBefore, rampAt, realDate, realHm, SunriseError, sunriseId, sunriseWindowEnd, SUNRISE_ID_RE, SUNRISE_STEP_S, SUNRISE_VERSION, type SunriseMeta,
 } from '../../sunrise.js'
 import { nyToday } from '../../tasksStore.js'
-import type { LightRow, SunriseRow } from '../../../routes/lights.js'
+import type { LightRow, ScheduleView, SunriseRow } from '../../../routes/lights.js'
 import type { RavenToolCtx } from '../types.js'
 import { io } from './io.js'
-import { apiJson, dueLabel, needBrendon, RavenToolError, routeError, toolRun } from './util.js'
+import { apiJson, dueLabel, et, etClock, needBrendon, RavenToolError, routeError, toolRun } from './util.js'
 
 // Brendon's Home Assistant lights, through Valkyrie's own light engine on
 // loopback (routes/lights.ts), never HA's light service: every change gets the
 // engine's per-bulb queue, its exact-percent brightness and its screen-sync
 // release, the same as a tap in the app. Sunrises are one-time HA automations
-// (lib/sunrise.ts) that the same route file saves, lists and removes.
+// (lib/sunrise.ts) that the same route file saves, lists and removes. The
+// standing schedule (lib/lightSchedule.ts: a default sunrise each morning,
+// follow the sun, sleep time) is read with lights and changed with
+// light_schedule.
 
 type Status = 'scheduled' | 'running' | 'done' | 'stopped' | 'off' | 'missed'
 
@@ -113,8 +116,49 @@ const sunriseView = (r: SunriseRow, now: number) => (r.sunrise
   ? {
     id: r.id, light: r.sunrise.light, date: r.sunrise.date, when: spanWords(r.sunrise.date, r.sunrise.start, r.sunrise.end),
     from: `${r.sunrise.fromPercent}% ${r.sunrise.fromKelvin}K`, to: `${r.sunrise.toPercent}% ${r.sunrise.toKelvin}K`, status: statusOf(r, now),
+    ...(r.sunrise.kind === 'default' ? { default: true } : {}),
   }
   : { id: r.id, status: statusOf(r, now), note: 'its config does not read as a sunrise' })
+
+const onOff = (on: boolean) => (on ? 'on' : 'off')
+
+/** The standing schedule in words: what each part is set to and what it is doing now. */
+function scheduleWords(v: ScheduleView) {
+  const f = v.follow
+  const sun = f.sun ? `sunrise ${etClock(Date.parse(f.sun.sunrise))}, sunset ${etClock(Date.parse(f.sun.sunset))}` : 'not known yet'
+  const now = !f.now ? undefined : f.now.mode === 'day'
+    ? `day: a ${f.now.kelvin}K white`
+    : `night: ${f.now.percent}% rgb(${f.now.rgb.join(', ')}), fading to ${v.schedule.follow.nightTo.percent}% deep red by ${et(f.now.bedtime)}`
+  return {
+    defaultSunrise: `${onOff(v.sunrise.on)}: ${v.sunrise.words}`,
+    mornings: v.sunrise.mornings.map((m) => {
+      const def = m.default as { start: string; end: string } | null
+      const set = m.set as { start: string; end: string; kind: string } | undefined
+      return {
+        date: m.date,
+        default: def ? spanWords(String(m.date), def.start, def.end) : 'none',
+        runs: m.runs,
+        ...(set && set.kind !== 'default' ? { oneTime: spanWords(String(m.date), set.start, set.end) } : {}),
+      }
+    }),
+    followSun: `${onOff(f.on)}: lights that are on get a white that moves with the sun by day (${v.schedule.follow.warmKelvin}K at sunrise and sunset, `
+      + `${v.schedule.follow.coolKelvin}K at solar noon); from sunset ${v.schedule.follow.nightFrom.percent}% amber fading through orange to `
+      + `${v.schedule.follow.nightTo.percent}% deep red by sleep time, and that red until sunrise. A light set by hand is left alone until it is next switched on.`
+      + (f.on && !f.running ? ' Not running in this Valkyrie.' : ''),
+    sun,
+    now,
+    lights: f.lights.map((l) => ({ name: l.name, follow: l.follow, ...(l.pausedAt ? { pausedSince: et(l.pausedAt), why: l.why } : {}) })),
+    sleep: `${onOff(v.sleep.on)}: ${v.sleep.words}${v.sleep.next ? `; next ${et(v.sleep.next)}` : ''}`
+      + (v.sleep.on && v.sleep.automation && v.sleep.automation.state !== 'on' ? ` (its Home Assistant automation is ${v.sleep.automation.state})` : '')
+      + (v.sleep.on && !v.sleep.automation ? ' (not in Home Assistant yet)' : ''),
+  }
+}
+
+async function readSchedule(): Promise<ScheduleView> {
+  const { status, body } = await apiJson<ScheduleView | { error?: string }>('/lights/schedule')
+  if (status !== 200 || !body || !('schedule' in body)) throw new RavenToolError(`the light schedule could not be read: ${routeError(body, status)}`)
+  return body
+}
 
 const sunriseWords = (m: SunriseMeta) => `${m.light} sunrise for ${spanWords(m.date, m.start, m.end)}`
 
@@ -124,7 +168,10 @@ export function registerLightTools(server: McpServer, ctx: RavenToolCtx): void {
       + 'entity id, on, off or unavailable, brightness percent and color (kelvin with the app\'s preset name, or rgb). pending: a change went '
       + 'out and the bulb has not confirmed it yet. Also every sunrise set in Home Assistant: light, date, start to end ET, the ramp, and '
       + 'status (scheduled; running; done: it finished; stopped: the light was turned off or changed by hand during it, or the ramp was held up past its end; off: switched off with no record of '
-      + 'how it ended, for example by hand in Home Assistant; missed: its time passed and it never ran).',
+      + 'how it ended, for example by hand in Home Assistant; missed: its time passed and it never ran); default: true marks one the daily default '
+      + 'sunrise saved. And the standing schedule: the default sunrise (its wake times, and for today and tomorrow the default time and what '
+      + 'runs: the default, a one-time sunrise in its place, or none and why), follow the sun (what it does now, and each light: following, '
+      + 'paused since a change by hand, held by a sunrise or screen sync, off), and sleep time (when every light goes off, and the next one).',
     inputSchema: {},
   }, () => toolRun(async () => {
     const { rows, stale } = await readLights()
@@ -137,7 +184,13 @@ export function registerLightTools(server: McpServer, ctx: RavenToolCtx): void {
     } catch (e) {
       notes.push((e as Error).message)
     }
-    return { lights, sunrises, note: notes.join(' ') || undefined }
+    let schedule: ReturnType<typeof scheduleWords> | undefined
+    try {
+      schedule = scheduleWords(await readSchedule())
+    } catch (e) {
+      notes.push((e as Error).message)
+    }
+    return { lights, sunrises, schedule, note: notes.join(' ') || undefined }
   }))
 
   server.registerTool('light_set', {
@@ -145,8 +198,9 @@ export function registerLightTools(server: McpServer, ctx: RavenToolCtx): void {
       + 'uses: one command at a time per bulb, the exact percent lands, and a bulb in screen sync leaves it). lights: one or more names as '
       + 'lights shows them (Bedroom, Table, Office lamp...), HA names or entity ids, or "all". percent 1 to 100. kelvin is white color '
       + 'temperature: 2200 is the app\'s Warm, 4000 Neutral, 6500 Cool, held to what each bulb can show. A percent or kelvin alone turns a '
-      + 'light on and keeps the rest of its state; off ignores them. Returns each light as it stands after the change. Only when '
-      + 'Brendon\'s message asks.',
+      + 'light on and keeps the rest of its state; off ignores them. A plain on for a light that is off brings it on where follow the sun '
+      + 'says; a percent or kelvin is a change by hand, and follow the sun leaves that light until it is next switched on. Returns each '
+      + 'light as it stands after the change. Only when Brendon\'s message asks.',
     inputSchema: {
       lights: z.union([z.string().min(1).max(200), z.array(z.string().min(1).max(80)).min(1).max(10)]),
       state: z.enum(['on', 'off']).optional(),
@@ -252,7 +306,7 @@ export function registerLightTools(server: McpServer, ctx: RavenToolCtx): void {
       + '(default today if end is still ahead, else tomorrow). minutes: the ramp, 5 to 120 (default 30). fromPercent 1, toPercent 100, '
       + 'fromKelvin 2200 (Warm) and toKelvin 6500 (Cool) by default, held to what the bulb can show. One sunrise per light per date: a new '
       + 'one replaces it. When the start has passed but the end has not, it begins at once, partway along. Past sunrises Valkyrie made are '
-      + 'cleaned up. Only when Brendon\'s message asks.',
+      + 'cleaned up. On that light and date it takes the place of the daily default sunrise (light_schedule). Only when Brendon\'s message asks.',
     inputSchema: {
       light: z.string().min(1).max(80).optional(),
       end: z.string().min(1).max(5),
@@ -307,7 +361,7 @@ export function registerLightTools(server: McpServer, ctx: RavenToolCtx): void {
     }
 
     const before = await readSunrises().catch(() => null)
-    const { status, body } = await apiJson<{ ok?: boolean; id?: string; replaced?: boolean; enabled?: boolean; warning?: string; sunrise?: SunriseMeta }>('/lights/sunrise', {
+    const { status, body } = await apiJson<{ ok?: boolean; id?: string; replaced?: boolean; replacedKind?: 'default' | 'one-time' | null; enabled?: boolean; warning?: string; sunrise?: SunriseMeta }>('/lights/sunrise', {
       // past the route's own worst case (four HA calls of up to 8 s, then up to 10 s waiting for the reload and one more call)
       method: 'POST', body: { sunrise: meta }, timeoutMs: 60_000,
     })
@@ -324,7 +378,7 @@ export function registerLightTools(server: McpServer, ctx: RavenToolCtx): void {
     }
 
     const words = [`Scheduled the ${sunriseWords(m)}: ${m.fromPercent}% ${m.fromKelvin}K up to ${m.toPercent}% ${m.toKelvin}K, then it stays on.`]
-    if (body.replaced) words.push(`It replaces the one ${m.light} had for that day.`)
+    if (body.replaced) words.push(body.replacedKind === 'default' ? 'It takes the place of the default sunrise for that day.' : `It replaces the one ${m.light} had for that day.`)
     if (late) {
       const at = rampAt(m, (now - startMs) / (endMs - startMs))
       words.push(`Its start has passed, so it begins at the next minute, partway along (about ${at.percent}% ${at.kelvin}K now).`)
@@ -372,7 +426,8 @@ export function registerLightTools(server: McpServer, ctx: RavenToolCtx): void {
     if (status !== 200 || !body?.ok) throw new RavenToolError(`Home Assistant did not remove the sunrise: ${routeError(body, status)}`)
     ctx.acted()
     const m = body.sunrise
-    let text = m ? `Canceled the ${sunriseWords(m)}.` : `Canceled sunrise ${id}.`
+    let text = m ? `Canceled the ${m.kind === 'default' ? 'default ' : ''}${sunriseWords(m)}.` : `Canceled sunrise ${id}.`
+    if (m?.kind === 'default') text += ' Only that date: the default sunrise is not put back for it, and runs on the other days.'
     if (body.wasRunning) {
       const r = m ? (await readLights().catch(() => null))?.rows.find((x) => x.entity_id === m.entity) : undefined
       const v = r ? lightView(r) : null
@@ -380,6 +435,63 @@ export function registerLightTools(server: McpServer, ctx: RavenToolCtx): void {
       text += ` It was running: it stopped, and the light stays where it is${at}.`
     }
     return text
+  }))
+}
+
+const HM = z.string().min(1).max(5)
+const fixHm = (v: string | undefined, what: string): string | undefined => {
+  if (v === undefined) return undefined
+  const t = /^\d:\d{2}$/.test(v.trim()) ? `0${v.trim()}` : v.trim()
+  if (!realHm(t)) throw new RavenToolError(`${what} must be a real HH:mm New York time, not "${v}". Nothing was changed.`)
+  return t
+}
+
+export function registerLightScheduleTool(server: McpServer, ctx: RavenToolCtx): void {
+  server.registerTool('light_schedule', {
+    description: 'Change Brendon\'s standing light schedule. Each field is optional; one left out keeps what it is. The daily default '
+      + 'sunrise on the Bedroom: sunriseWeekday and sunriseWeekend are the wake times (HH:mm New York, the ramp ends there) for Mon-Fri and '
+      + 'Sat-Sun mornings, sunriseMinutes the ramp (5 to 120), sunrise on or off. A one-time light_sunrise for a date takes the default\'s '
+      + 'place that day; light_sunrise_cancel on a default cancels only that date. followSun on or off: lights that are on follow the sun '
+      + '(a white by day, amber at sunset fading into a dim deep red by sleep time). sleepWeeknight (Sun-Thu nights) and sleepWeekend '
+      + '(Fri-Sat nights), HH:mm 00:00 to 06:00 New York: every light goes off then, and the night fade ends there; sleep on or off. '
+      + 'Returns the schedule as lights shows it. Only when Brendon\'s message asks.',
+    inputSchema: {
+      sunriseWeekday: HM.optional(),
+      sunriseWeekend: HM.optional(),
+      sunriseMinutes: z.number().int().min(5).max(120).optional(),
+      sunrise: z.enum(['on', 'off']).optional(),
+      followSun: z.enum(['on', 'off']).optional(),
+      sleepWeeknight: HM.optional(),
+      sleepWeekend: HM.optional(),
+      sleep: z.enum(['on', 'off']).optional(),
+    },
+  }, (a) => toolRun(async () => {
+    needBrendon(ctx, 'Changing the light schedule')
+    const sunrise: Record<string, unknown> = {}
+    const follow: Record<string, unknown> = {}
+    const sleep: Record<string, unknown> = {}
+    const wd = fixHm(a.sunriseWeekday, 'sunriseWeekday')
+    const we = fixHm(a.sunriseWeekend, 'sunriseWeekend')
+    const sn = fixHm(a.sleepWeeknight, 'sleepWeeknight')
+    const sw = fixHm(a.sleepWeekend, 'sleepWeekend')
+    if (wd) sunrise.weekday = wd
+    if (we) sunrise.weekend = we
+    if (a.sunriseMinutes !== undefined) sunrise.minutes = a.sunriseMinutes
+    if (a.sunrise) sunrise.on = a.sunrise === 'on'
+    if (a.followSun) follow.on = a.followSun === 'on'
+    if (sn) sleep.weeknight = sn
+    if (sw) sleep.weekend = sw
+    if (a.sleep) sleep.on = a.sleep === 'on'
+    if (!Object.keys(sunrise).length && !Object.keys(follow).length && !Object.keys(sleep).length) {
+      throw new RavenToolError('Say what to change: a wake time, the ramp, a sleep time, or sunrise, followSun or sleep on or off. Nothing was changed.')
+    }
+    const { status, body } = await apiJson<(ScheduleView & { ok?: boolean; warning?: string }) | { error?: string }>('/lights/schedule', {
+      method: 'POST', body: { sunrise, follow, sleep }, timeoutMs: 90_000,
+    })
+    if (status === 400) throw new RavenToolError(`${routeError(body, status)}. Nothing was changed.`)
+    if (status !== 200 || !body || !('ok' in body) || !body.ok) throw new RavenToolError(`The schedule was not changed: ${routeError(body, status)}`)
+    ctx.acted()
+    return { changed: true, schedule: 'schedule' in body ? scheduleWords(body) : undefined, note: body.warning }
   }))
 }
 

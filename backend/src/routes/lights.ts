@@ -1,7 +1,15 @@
 import { Router } from 'express'
 import jwt from 'jsonwebtoken'
 import { readFileSync } from 'node:fs'
+import { isDeepStrictEqual } from 'node:util'
+import type Database from 'better-sqlite3'
+import { openDb } from '../lib/db.js'
+import { createLightFollow } from '../lib/lightFollow.js'
 import { apiBrightness, haBrightnessFor, pctFromApi, pctFromHa } from '../lib/lightScale.js'
+import {
+  buildSleep, defaultSunrise, mergeSchedule, nextDate, nextSleep, nyDateOf, ScheduleError, scheduleOf, sleepFactsOf, sunFacts, SLEEP_ID,
+  type LightSchedule,
+} from '../lib/lightSchedule.js'
 import { buildSunrise, checkSunrise, nyInstant, ownSunrise, sunriseId, sunriseOf, SunriseError, sunriseWindowEnd, SUNRISE_ID_RE, type SunriseMeta } from '../lib/sunrise.js'
 import { createScreenSync } from './screenSync.js'
 
@@ -279,6 +287,8 @@ export type EngineOptions = {
   /** call HA's update_entity for a bulb that has not confirmed (default true) */
   refresh?: boolean
   log?: (msg: string, data?: unknown) => void
+  /** every HA read's whole state list (the light schedule takes the sun and the automations from it) */
+  onStates?: (states: HAState[]) => void
 }
 
 const realClock: Clock = {
@@ -466,6 +476,7 @@ export function createLightEngine(o: EngineOptions) {
 
   async function readNow(): Promise<void> {
     const states = await ha.states()
+    o.onStates?.(states)
     const byId = new Map(states.map((s) => [s.entity_id, s]))
     const now = clock.now()
     lastReadAt = now
@@ -521,9 +532,9 @@ export function createLightEngine(o: EngineOptions) {
   }
 
   return {
-    /** Every bulb as the UI should show it: a pending target over the bulb's report. */
-    async lights(): Promise<LightRow[]> {
-      await read()
+    /** Every bulb as the UI should show it: a pending target over the bulb's report. fresh: past the reuse window. */
+    async lights(fresh = false): Promise<LightRow[]> {
+      await read(fresh)
       return rows()
     },
     /** The last rows, for when HA does not answer. */
@@ -560,9 +571,15 @@ export function createLightEngine(o: EngineOptions) {
 // The route
 // ---------------------------------------------------------------------------
 
+// The sun and the automations as of the engine's last HA read (the light schedule's, at the end of this file)
+let haSeen: { sun: HAState | null; autos: HAState[] } = { sun: null, autos: [] }
+
 const engine = createLightEngine({
   lights: LIGHTS,
   names: DISPLAY_NAMES,
+  onStates: (states) => {
+    haSeen = { sun: states.find((s) => s.entity_id === 'sun.sun') ?? null, autos: states.filter((s) => s.entity_id?.startsWith('automation.')) }
+  },
   ha: {
     states: async () => await haRequest('GET', '/api/states') as HAState[],
     call: async (service, body) => { await haRequest('POST', `/api/services/light/${service}`, body) },
@@ -616,9 +633,23 @@ router.post('/lights/turn', async (req, res) => {
   // A bulb changed by hand leaves a running screen sync and keeps the change.
   screenSync.release(entities)
 
+  // Follow the sun: a plain on for a bulb that is off comes on where the sun says; a percent or a color is
+  // Brendon's own, and follow-the-sun leaves that bulb until it is next switched on.
+  const patches = new Map<string, Patch>(entities.map((e) => [e, patch]))
+  if (state === 'on' && (patch.pct !== undefined || patch.color)) follow?.manual(entities)
+  else if (state === 'on' && follow) {
+    const now = await engine.lights().catch(() => null)
+    for (const e of entities) {
+      const row = now?.find((r) => r.entity_id === e)
+      if (!row || row.on) continue
+      const p = await follow.turnOn(row).catch(() => null)
+      if (p) patches.set(e, p)
+    }
+  }
+
   // Per bulb: each completes the patch from its own target, so a preset keeps
   // every bulb at its own level, and each has its own queue.
-  const results = await Promise.allSettled(entities.map((e) => engine.submit(e, patch)))
+  const results = await Promise.allSettled(entities.map((e) => engine.submit(e, patches.get(e)!)))
 
   const failed = results
     .map((r, i) => (r.status === 'rejected' ? entities[i] : null))
@@ -775,27 +806,33 @@ router.post('/lights/sunrise', async (req, res) => {
     if (err instanceof SunriseError) return res.status(400).json({ error: err.message })
     throw err
   }
-  let id: string
-  let replaced: boolean
-  let before: string | null
   try {
-    // the light's own name names the id, so one light has one sunrise per date whoever asks
-    const row = (await engine.lights()).find((r) => r.entity_id === m.entity)
-    m = { ...m, light: row?.name ?? m.light }
-    id = sunriseId(m.light, m.date)
-    replaced = (await automationConfig(id)) !== null
-    before = automationOf(await haStates(), id)?.last_updated ?? null
-    await haRequest('POST', automationPath(id), buildSunrise(m))
+    res.json(await saveSunrise(m))
   } catch (err) {
-    return res.status(503).json({ error: 'HA did not take the sunrise', detail: (err as Error).message })
-  }
-  // saved: from here a failure only means HA has not switched it on
-  try {
-    res.json({ ok: true, id, replaced, enabled: await enableSunrise(id, before), sunrise: m })
-  } catch (err) {
-    res.json({ ok: true, id, replaced, enabled: false, sunrise: m, warning: `switching it on failed: ${(err as Error).message}` })
+    res.status(503).json({ error: 'HA did not take the sunrise', detail: (err as Error).message })
   }
 })
+
+type Saved = { ok: true; id: string; replaced: boolean; replacedKind: 'default' | 'one-time' | null; enabled: boolean; sunrise: SunriseMeta; warning?: string }
+
+/** Save a checked sunrise in HA and switch it on. Throws when HA did not take it; saved but not on is ok with enabled false. */
+async function saveSunrise(m0: SunriseMeta): Promise<Saved> {
+  // the light's own name names the id, so one light has one sunrise per date whoever asks
+  const row = (await engine.lights()).find((r) => r.entity_id === m0.entity)
+  const m = { ...m0, light: row?.name ?? m0.light }
+  const id = sunriseId(m.light, m.date)
+  const old = await automationConfig(id)
+  const replaced = old !== null
+  const replacedKind = !old ? null : sunriseOf(old)?.kind === 'default' ? 'default' : 'one-time'
+  const before = automationOf(await haStates(), id)?.last_updated ?? null
+  await haRequest('POST', automationPath(id), buildSunrise(m))
+  // saved: from here a failure only means HA has not switched it on
+  try {
+    return { ok: true, id, replaced, replacedKind, enabled: await enableSunrise(id, before), sunrise: m }
+  } catch (err) {
+    return { ok: true, id, replaced, replacedKind, enabled: false, sunrise: m, warning: `switching it on failed: ${(err as Error).message}` }
+  }
+}
 
 // Deleting a running sunrise stops it where it is: the light keeps its last step.
 router.delete('/lights/sunrise/:id', async (req, res) => {
@@ -809,6 +846,268 @@ router.delete('/lights/sunrise/:id', async (req, res) => {
     res.json({ ok: true, id, wasRunning, sunrise: sunriseOf(config) })
   } catch (err) {
     res.status(503).json({ error: 'HA did not remove the sunrise', detail: (err as Error).message })
+  }
+})
+
+// ---------------------------------------------------------------------------
+// The standing light schedule (lib/lightSchedule.ts): a default sunrise every
+// morning, follow the sun (lib/lightFollow.ts), and every light off at sleep
+// time. The schedule itself is kept in Valkyrie's data (lights.sqlite). The
+// default sunrises and sleep time are HA automations built from it, so they
+// run with Valkyrie down; following the sun runs here, through the engine.
+// startLightSchedule (index.ts) starts it; until then nothing here runs and
+// the turn route sends a plain on as it is.
+// ---------------------------------------------------------------------------
+
+let kvDb: Database.Database | null = null
+const kvStore = () => (kvDb ??= openDb('lights', 'CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL)'))
+const kvGet = (k: string): string | null => (kvStore().prepare('SELECT v FROM kv WHERE k = ?').get(k) as { v: string } | undefined)?.v ?? null
+const kvSet = (k: string, v: string): void => { kvStore().prepare('INSERT INTO kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v').run(k, v) }
+const SCHEDULE_KEY = 'lights:schedule'
+const FOLLOW_KEY = 'lights:follow'
+/** the dates the default sunrise has seen to: 'default' it saved one, 'other' a sunrise was there already */
+const DEFAULTS_KEY = 'lights:default-sunrises'
+type Handled = Record<string, 'default' | 'other'>
+
+const currentSchedule = (): LightSchedule => scheduleOf(kvGet(SCHEDULE_KEY))
+function readHandled(): Handled {
+  try {
+    const v = JSON.parse(kvGet(DEFAULTS_KEY) ?? '{}') as Handled
+    return v && typeof v === 'object' && !Array.isArray(v) ? v : {}
+  } catch {
+    return {}
+  }
+}
+const slog = (msg: string, data?: unknown) => console.warn(`[lights schedule] ${msg}`, data ?? '')
+
+const sunriseConfigs = new Map<string, { stamp: string; meta: SunriseMeta | null }>()
+/** A sunrise has this light now: running, or switched on and from 3 minutes before its start to 2 past its window. */
+async function sunriseHolds(row: LightRow, now: number): Promise<boolean> {
+  const id = sunriseId(row.name, nyDateOf(now))
+  const a = automationOf(haSeen.autos, id)
+  if (!a || a.state === 'unavailable') return false
+  if (Number(a.attributes?.current) > 0) return true
+  if (a.state !== 'on') return false
+  const stamp = String(a.last_updated ?? '')
+  let c = sunriseConfigs.get(id)
+  if (!c || c.stamp !== stamp) {
+    const config = await automationConfig(id).catch(() => undefined)
+    // not known: leave the light to it this time
+    if (config === undefined) return true
+    c = { stamp, meta: config ? sunriseOf(config) : null }
+    sunriseConfigs.set(id, c)
+  }
+  const m = c.meta
+  return !!m && now >= nyInstant(m.date, m.start) - 3 * 60_000 && now < nyInstant(m.date, sunriseWindowEnd(m.end)) + 2 * 60_000
+}
+
+let follow: ReturnType<typeof createLightFollow> | null = null
+
+const sunriseLight = async (s: LightSchedule): Promise<string> =>
+  (await engine.lights().catch(() => engine.lastRows() ?? [])).find((r) => r.entity_id === s.sunrise.entity)?.name ?? DISPLAY_NAMES[s.sunrise.entity] ?? s.sunrise.entity
+
+/**
+ * Save each coming default sunrise (today's while its start is ahead, and tomorrow's) unless that date has a sunrise
+ * already; a date seen to once is never done again, so a canceled one stays canceled. Then clear away past ones.
+ */
+async function ensureDefaults(now = Date.now()): Promise<void> {
+  const s = currentSchedule()
+  const handled = readHandled()
+  const today = nyDateOf(now)
+  for (const k of Object.keys(handled)) if (k < today) delete handled[k]
+  try {
+    if (s.sunrise.on) {
+      const name = await sunriseLight(s)
+      for (const date of [today, nextDate(today)]) {
+        if (handled[date]) continue
+        const m = defaultSunrise(s, date, name)
+        // never one that would begin partway
+        if (!m || nyInstant(date, m.start) <= now) continue
+        const old = await automationConfig(sunriseId(name, date))
+        if (old) {
+          handled[date] = sunriseOf(old)?.kind === 'default' ? 'default' : 'other'
+          continue
+        }
+        const r = await saveSunrise(m)
+        handled[date] = 'default'
+        slog('saved the default sunrise', { id: r.id, start: m.start, end: m.end, enabled: r.enabled, warning: r.warning })
+      }
+    }
+  } finally {
+    kvSet(DEFAULTS_KEY, JSON.stringify(handled))
+  }
+  // a default sunrise from before today goes: one a day would pile up in HA
+  for (const a of haSeen.autos) {
+    const id = String(a.attributes?.id ?? '')
+    if (!SUNRISE_ID_RE.test(id) || Number(a.attributes?.current) > 0 || id.slice(-10).replaceAll('_', '-') >= today) continue
+    const config = await automationConfig(id).catch(() => null)
+    if (config && ownSunrise(config) && sunriseOf(config)?.kind === 'default') {
+      await haRequest('DELETE', automationPath(id)).then(() => slog('removed a past default sunrise', id), () => null)
+    }
+  }
+}
+
+/** After the schedule changed: the default sunrises already saved that have not begun take the new times, or go. */
+async function reapplyDefaults(s: LightSchedule, now = Date.now()): Promise<void> {
+  const handled = readHandled()
+  const name = await sunriseLight(s)
+  const today = nyDateOf(now)
+  try {
+    for (const date of [today, nextDate(today)]) {
+      if (handled[date] !== 'default') continue
+      const id = sunriseId(name, date)
+      const config = await automationConfig(id)
+      const old = config ? sunriseOf(config) : null
+      // canceled, or a one-time sunrise took its place
+      if (!config || !old || old.kind !== 'default') {
+        if (config) handled[date] = 'other'
+        continue
+      }
+      const st = automationOf(await haStates(), id)
+      if (Number(st?.attributes?.current) > 0 || now >= nyInstant(date, old.start) - 60_000) continue
+      const m = s.sunrise.on ? defaultSunrise(s, date, name) : null
+      if (m && nyInstant(date, m.start) > now) {
+        await saveSunrise(m)
+      } else {
+        await haRequest('DELETE', automationPath(id))
+        delete handled[date]
+      }
+    }
+  } finally {
+    kvSet(DEFAULTS_KEY, JSON.stringify(handled))
+  }
+}
+
+/** The sleep-time automation in HA as the schedule says: built anew when its facts differ, removed when sleep time is off. */
+async function ensureSleep(): Promise<void> {
+  const s = currentSchedule()
+  const have = await automationConfig(SLEEP_ID)
+  if (!s.sleep.on) {
+    if (have) await haRequest('DELETE', automationPath(SLEEP_ID))
+    return
+  }
+  const want = buildSleep(s, LIGHTS)
+  if (have && isDeepStrictEqual(sleepFactsOf(have), sleepFactsOf(want))) return
+  await haRequest('POST', automationPath(SLEEP_ID), want)
+  slog('saved the sleep-time automation', { weeknight: s.sleep.weeknight, weekend: s.sleep.weekend })
+}
+
+async function ensureStanding(): Promise<string[]> {
+  const failed: string[] = []
+  await ensureSleep().catch((e: Error) => { failed.push(`sleep time: ${e.message}`); slog('sleep time not saved', e.message) })
+  await ensureDefaults().catch((e: Error) => { failed.push(`default sunrise: ${e.message}`); slog('default sunrise not saved', e.message) })
+  return failed
+}
+
+/** Start following the sun and keeping the default sunrises and sleep time in HA. */
+export function startLightSchedule(): void {
+  if (follow) return
+  follow = createLightFollow({
+    rows: (fresh) => engine.lights(fresh),
+    submit: (id, p) => engine.submit(id, p),
+    lit: (id) => engine.inspect(id).lit,
+    poll: async (ids) => {
+      await haRequest('POST', '/api/services/homeassistant/update_entity', { entity_id: ids })
+      await pause(2_000)
+    },
+    screenBulbs: () => { const st = screenSync.status(); return st.active ? st.bulbs : [] },
+    sun: () => sunFacts(haSeen.sun),
+    sunriseHolds,
+    schedule: currentSchedule,
+    load: () => kvGet(FOLLOW_KEY),
+    save: (v) => kvSet(FOLLOW_KEY, v),
+    now: () => Date.now(),
+  })
+  const f = follow
+  const tick = () => { f.tick().catch((e: Error) => slog('follow tick failed', e.message)) }
+  setInterval(tick, 10_000).unref()
+  setTimeout(tick, 2_000).unref()
+  setTimeout(() => { void ensureStanding() }, 5_000).unref()
+  setInterval(() => { void ensureStanding() }, 10 * 60_000).unref()
+}
+
+const hm12 = (hm: string) => { const h = Number(hm.slice(0, 2)); return `${h % 12 || 12}:${hm.slice(3, 5)} ${h < 12 ? 'AM' : 'PM'}` }
+
+/** The schedule and what it is doing now, for the lights tool. */
+async function scheduleView(now = Date.now()) {
+  const s = currentSchedule()
+  const rows = await engine.lights().catch(() => engine.lastRows() ?? [])
+  const name = rows.find((r) => r.entity_id === s.sunrise.entity)?.name ?? DISPLAY_NAMES[s.sunrise.entity] ?? s.sunrise.entity
+  const handled = readHandled()
+  const today = nyDateOf(now)
+  const mornings: Record<string, unknown>[] = []
+  for (const date of [today, nextDate(today)]) {
+    const m = defaultSunrise(s, date, name)
+    if (date === today && m && nyInstant(date, m.end) <= now) continue
+    const config = await automationConfig(sunriseId(name, date)).catch(() => undefined)
+    const there = config ? sunriseOf(config) : null
+    const runs = config === undefined ? 'not known: Home Assistant did not answer'
+      : there?.kind === 'default' ? 'the default'
+        : there ? 'a one-time sunrise in its place'
+          : !s.sunrise.on ? 'none: the default sunrise is off'
+            : handled[date] ? 'none: canceled for this date'
+              : !m ? 'none: no default this date (a clock change)'
+                : nyInstant(date, m.start) <= now ? 'none: its start passed before it was saved'
+                  : 'the default (Valkyrie saves it in Home Assistant a day ahead)'
+    mornings.push({
+      date, light: name,
+      default: m ? { start: m.start, end: m.end } : null,
+      runs,
+      ...(there ? { set: { start: there.start, end: there.end, kind: there.kind ?? 'one-time' } } : {}),
+    })
+  }
+  const sun = sunFacts(haSeen.sun)
+  const t = follow?.target(now) ?? null
+  const sleepAuto = haSeen.autos.find((a) => a.attributes?.id === SLEEP_ID)
+  return {
+    schedule: s,
+    sunrise: {
+      on: s.sunrise.on, light: name,
+      words: `${name}, ${s.sunrise.minutes}-minute ramp ending ${hm12(s.sunrise.weekday)} ET Mon-Fri and ${hm12(s.sunrise.weekend)} ET Sat-Sun`,
+      mornings,
+    },
+    follow: {
+      on: s.follow.on, running: !!follow,
+      now: !t ? null : t.mode === 'day' ? { mode: 'day' as const, kelvin: t.kelvin } : { mode: 'night' as const, percent: t.percent, rgb: t.rgb, bedtime: new Date(t.bedtime).toISOString() },
+      sun: sun ? { up: sun.up, sunrise: new Date(sun.rise).toISOString(), sunset: new Date(sun.set).toISOString() } : null,
+      lights: follow ? follow.status(rows) : [],
+    },
+    sleep: {
+      on: s.sleep.on,
+      words: `every light off at ${hm12(s.sleep.weeknight)} ET Sun-Thu nights and ${hm12(s.sleep.weekend)} ET Fri-Sat nights`,
+      next: s.sleep.on ? new Date(nextSleep(s, now)).toISOString() : null,
+      automation: sleepAuto ? { entity: sleepAuto.entity_id, state: sleepAuto.state } : null,
+    },
+  }
+}
+export type ScheduleView = Awaited<ReturnType<typeof scheduleView>>
+
+router.get('/lights/schedule', async (_req, res) => {
+  try {
+    res.json(await scheduleView())
+  } catch (err) {
+    res.status(503).json({ error: 'the schedule could not be read', detail: (err as Error).message })
+  }
+})
+
+// body: the parts to change, { sunrise?: {on, weekday, weekend, minutes}, follow?: {on}, sleep?: {on, weeknight, weekend} }
+router.post('/lights/schedule', async (req, res) => {
+  let next: LightSchedule
+  try {
+    next = mergeSchedule(currentSchedule(), req.body, LIGHTS)
+  } catch (err) {
+    if (err instanceof ScheduleError) return res.status(400).json({ error: err.message })
+    throw err
+  }
+  kvSet(SCHEDULE_KEY, JSON.stringify(next))
+  const failed: string[] = []
+  await reapplyDefaults(next).catch((e: Error) => { failed.push(`default sunrises: ${e.message}`) })
+  failed.push(...await ensureStanding())
+  if (follow) void follow.tick().catch(() => null)
+  try {
+    res.json({ ok: true, ...(failed.length ? { warning: `saved, but Home Assistant did not take all of it: ${failed.join('; ')}` } : {}), ...await scheduleView() })
+  } catch (err) {
+    res.json({ ok: true, warning: `saved; the schedule could not be read back: ${(err as Error).message}` })
   }
 })
 

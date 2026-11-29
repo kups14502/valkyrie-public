@@ -170,6 +170,29 @@ api.delete('/api/lights/sunrise/:id', (q, r) => {
   const [row] = sunriseRows.splice(i, 1)
   r.json({ ok: true, id: row.id, wasRunning: row.running, sunrise: row.sunrise })
 })
+// the standing light schedule (routes/lights.ts GET and POST /lights/schedule)
+const schedulePosts: Record<string, any>[] = []
+let scheduleAnswer: { status: number; body: unknown } | null = null
+const scheduleView = () => ({
+  schedule: { version: 1, sunrise: { on: true, entity: 'light.dresser', weekday: '09:00', weekend: '10:00', minutes: 30 },
+    follow: { on: true, warmKelvin: 2200, coolKelvin: 6500, nightFrom: { rgb: [255, 140, 40], percent: 100 }, nightTo: { rgb: [255, 0, 0], percent: 10 } },
+    sleep: { on: true, weeknight: '01:00', weekend: '02:00' } },
+  sunrise: { on: true, light: 'Bedroom', words: 'Bedroom, 30-minute ramp ending 9:00 AM ET Mon-Fri and 10:00 AM ET Sat-Sun', mornings: [
+    { date: '2026-11-29', light: 'Bedroom', default: { start: '09:30', end: '10:00' }, runs: 'a one-time sunrise in its place', set: { start: '11:15', end: '11:45', kind: 'one-time' } },
+    { date: '2026-11-30', light: 'Bedroom', default: { start: '08:30', end: '09:00' }, runs: 'the default', set: { start: '08:30', end: '09:00', kind: 'default' } },
+  ] },
+  follow: { on: true, running: true, now: { mode: 'night', percent: 62, rgb: [255, 104, 30], bedtime: '2026-11-30T06:00:00.000Z' },
+    sun: { up: false, sunrise: '2026-11-29T11:58:13.000Z', sunset: '2026-11-28T21:30:17.000Z' },
+    lights: [{ entity: 'light.office_lamp', name: 'Office lamp', follow: 'paused', pausedAt: '2026-11-29T01:00:00.000Z', why: 'set by hand' }, { entity: 'light.dresser', name: 'Bedroom', follow: 'off' }] },
+  sleep: { on: true, words: 'every light off at 1:00 AM ET Sun-Thu nights and 2:00 AM ET Fri-Sat nights', next: '2026-11-30T06:00:00.000Z', automation: { entity: 'automation.lights_off_at_sleep_time_valkyrie', state: 'on' } },
+})
+api.get('/api/lights/schedule', (_q, r) => { lightCalls.push('GET /lights/schedule'); r.json(scheduleView()) })
+api.post('/api/lights/schedule', (q, r) => {
+  lightCalls.push('POST /lights/schedule')
+  schedulePosts.push(q.body)
+  if (scheduleAnswer) return r.status(scheduleAnswer.status).json(scheduleAnswer.body)
+  r.json({ ok: true, ...scheduleView() })
+})
 // thor's live read routes (project-files reader.mjs): off until the live block turns them on, so the vault tests above
 // first see an older service (a bare 404) and read odin's copy
 let thorLive = false
@@ -438,7 +461,7 @@ ioMod.setRavenToolsIo(fakeIo)
     'session_send', 'session_read', 'session_screen', 'session_keys', 'session_watch', 'session_tend', 'thor_screen', 'thor_windows', 'thor_button', 'thor_click', 'thor_press', 'session_stop', 'session_keep', 'session_done', 'sessions_closed', 'session_recover', 'media_search', 'media_requests', 'media_request', 'vault_search', 'vault_read',
     'vault_recent', 'vault_list', 'vault_note', 'thor_files', 'thor_file_read', 'thor_files_search', 'tasks', 'task_add', 'task_done', 'projects',
     'project_get', 'tickets', 'inbox', 'calendar', 'calendar_add', 'brief', 'thread_search', 'thread_read',
-    'lights', 'light_set', 'light_sunrise', 'light_sunrise_cancel']
+    'lights', 'light_set', 'light_sunrise', 'light_sunrise_cancel', 'light_schedule']
   check('every tool is registered', want.every((n) => listed.includes(n)), want.filter((n) => !listed.includes(n)))
   check('the core tools are left to the endpoint', !['post', 'notebook_set', 'now', 'attachment', 'attachments'].some((n) => listed.includes(n)), listed)
   check('no extra tools', listed.length === want.length, listed)
@@ -458,6 +481,7 @@ ioMod.setRavenToolsIo(fakeIo)
     ['thor_files', {}], ['thor_file_read', { path: 'C:\\Users\\Brendon\\Documents\\x.txt' }], ['thor_files_search', { query: 'resume' }],
     ['light_set', { lights: 'Bedroom', state: 'on' }], ['light_set', { lights: ['all'], percent: 50 }],
     ['light_sunrise', { end: '07:00' }], ['light_sunrise_cancel', { light: 'Bedroom', date: '2026-11-27' }], ['light_sunrise_cancel', { id: 'sunrise_bedroom_2026_11_26' }],
+    ['light_schedule', { sunriseWeekday: '08:30' }], ['light_schedule', { followSun: 'off' }],
   ]
   const before = acted
   for (const [tool, args] of gated) {
@@ -467,8 +491,8 @@ ioMod.setRavenToolsIo(fakeIo)
   check('gate: nothing acted', acted === before, acted - before)
   check('gate: no media add, no vault note', adds.length === 0 && notes.length === 0)
   check('gate: no calendar event, personal or work', localPosts.length === 0 && workAdds.length === 0, { localPosts, workAdds })
-  check('gate: no light changed, no sunrise saved or removed, nothing even read', turnPosts.length === 0 && sunrisePosts.length === 0
-    && sunriseDeletes.length === 0 && lightCalls.length === 0, { turnPosts, sunrisePosts, sunriseDeletes, lightCalls })
+  check('gate: no light changed, no sunrise saved or removed, no schedule change, nothing even read', turnPosts.length === 0 && sunrisePosts.length === 0
+    && sunriseDeletes.length === 0 && schedulePosts.length === 0 && lightCalls.length === 0, { turnPosts, sunrisePosts, sunriseDeletes, schedulePosts, lightCalls })
   check('gate: no pane opened, nothing typed or stopped, no watch, no task', created.length === 0 && resumed.length === 0 && typed.length === 0 && killed.length === 0
     && watch.listWatches().length === 0 && tasks.listTasks({ view: 'open', hideTailnet: false }).length === 0 && !agents.isPaused(),
   { created, typed, killed, watches: watch.listWatches().length })
@@ -909,6 +933,38 @@ agents.syncRoster()
   check('light_sunrise: the gate names the action', r.isError && r.text.startsWith("Scheduling a sunrise only runs when Brendon's own message asks for it."), r)
 
   check('lights: no dash in any answer', !/\u2014/.test(JSON.stringify(sunrisePosts)) && !/\u2014/.test(r.text))
+
+  // the standing schedule
+  r = await call('lights', {}, false)
+  const sch = r.json?.schedule
+  check('lights: the schedule in words', !r.isError && sch?.defaultSunrise === 'on: Bedroom, 30-minute ramp ending 9:00 AM ET Mon-Fri and 10:00 AM ET Sat-Sun'
+    && /^on: every light off at 1:00 AM ET Sun-Thu nights and 2:00 AM ET Fri-Sat nights; next Mon, Nov 30, 1:00 AM ET$/.test(sch.sleep)
+    && sch.sun === 'sunrise 6:58 AM ET, sunset 4:30 PM ET' && /^night: 62% rgb\(255, 104, 30\), fading to 10% deep red by Mon, Nov 30, 1:00 AM ET$/.test(sch.now)
+    && /^on: lights that are on get a white that moves with the sun/.test(sch.followSun), sch)
+  check('lights: today the one-time sunrise in the default\'s place, tomorrow the default', isDeepStrictEqual(sch?.mornings, [
+    { date: '2026-11-29', default: 'Sun, Nov 29, 9:30 to 10:00 AM ET', runs: 'a one-time sunrise in its place', oneTime: 'Sun, Nov 29, 11:15 to 11:45 AM ET' },
+    { date: '2026-11-30', default: 'Mon, Nov 30, 8:30 to 9:00 AM ET', runs: 'the default' },
+  ]), sch?.mornings)
+  check('lights: each light\'s follow state, a pause with its time', isDeepStrictEqual(sch?.lights?.[0], { name: 'Office lamp', follow: 'paused', pausedSince: 'Sat, Nov 28, 8:00 PM ET', why: 'set by hand' }), sch?.lights)
+
+  before = acted
+  r = await call('light_schedule', { sunriseWeekday: '8:30', sleepWeekend: '02:30', followSun: 'on' })
+  check('light_schedule: posts only what changes, the times made HH:mm', !r.isError && isDeepStrictEqual(schedulePosts.at(-1), { sunrise: { weekday: '08:30' }, follow: { on: true }, sleep: { weekend: '02:30' } })
+    && acted === before + 1 && r.json?.changed === true && !!r.json.schedule?.defaultSunrise, { post: schedulePosts.at(-1), r })
+  r = await call('light_schedule', { sunrise: 'off', sleep: 'off' })
+  check('light_schedule: on and off', isDeepStrictEqual(schedulePosts.at(-1), { sunrise: { on: false }, follow: {}, sleep: { on: false } }), schedulePosts.at(-1))
+  const posts = schedulePosts.length
+  r = await call('light_schedule', {})
+  check('light_schedule: nothing to change is refused', r.isError && /Say what to change/.test(r.text) && schedulePosts.length === posts, r)
+  r = await call('light_schedule', { sleepWeeknight: '1am' })
+  check('light_schedule: a time that is not HH:mm is refused before any post', r.isError && /sleepWeeknight must be a real HH:mm/.test(r.text) && schedulePosts.length === posts, r)
+  scheduleAnswer = { status: 400, body: { error: 'sleep times are after midnight: 00:00 to 06:00' } }
+  r = await call('light_schedule', { sleepWeeknight: '23:00' })
+  scheduleAnswer = null
+  check('light_schedule: the route\'s refusal, nothing changed', r.isError && /^sleep times are after midnight: 00:00 to 06:00\. Nothing was changed\.$/.test(r.text), r)
+  r = await call('light_schedule', { followSun: 'off' }, false)
+  check('light_schedule: the gate names the action', r.isError && r.text.startsWith("Changing the light schedule only runs when Brendon's own message asks for it."), r)
+
   sunriseRows.length = 0
   clock = savedClock
 }

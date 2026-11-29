@@ -16,7 +16,7 @@ import sessionsRoute from './routes/sessions.js'
 import aiUsageRoute from './routes/aiUsage.js'
 import projectsRoute from './routes/projects.js'
 import vaultRoute from './routes/vault.js'
-import lightsRoute from './routes/lights.js'
+import lightsRoute, { startLightSchedule } from './routes/lights.js'
 import tradingRoute from './routes/trading.js'
 import tradebotRoute from './routes/tradebot.js'
 import activityRoute from './routes/activity.js'
@@ -236,6 +236,8 @@ attachTerminalWs(server)
 server.listen(PORT, BIND, () => {
   console.log(`Valkyrie API listening on ${BIND}:${PORT}`)
   startAlerts()
+  // the standing light schedule: follow the sun, the default sunrise and sleep time; LIGHTS_SCHEDULE_OFF=1 keeps it idle
+  if (process.env.LIGHTS_SCHEDULE_OFF !== '1') startLightSchedule()
   // Idle until ~/.config/claude-switch/config.json turns it on.
   startAccountSwitch()
   // the morning brief at 7:30 New York time, and any capture a restart left half filed

@@ -76,6 +76,8 @@ export type SunriseMeta = {
   toPercent: number
   fromKelvin: number
   toKelvin: number
+  /** 'default': Valkyrie's daily default sunrise put it there (lib/lightSchedule.ts); absent: a one-time sunrise */
+  kind?: 'default'
 }
 
 /** A sunrise that cannot be one (a bad date, time, light or level). */
@@ -205,6 +207,7 @@ export function checkSunrise(x: unknown, lights?: readonly string[]): SunriseMet
   return {
     version: SUNRISE_VERSION, entity, light, date, start, end, armed,
     fromPercent: m.fromPercent as number, toPercent: m.toPercent as number, fromKelvin: m.fromKelvin as number, toKelvin: m.toKelvin as number,
+    ...(m.kind === 'default' ? { kind: 'default' as const } : {}),
   }
 }
 
@@ -216,13 +219,13 @@ const clock12 = (hm: string) => {
   return { t: `${h % 12 || 12}:${hm.slice(3, 5)}`, ap: h < 12 ? 'AM' : 'PM' }
 }
 
-/** "Sunrise: Bedroom, Thu 2026-11-26 10:30-11:00 AM" */
-export function sunriseAlias(m: Pick<SunriseMeta, 'light' | 'date' | 'start' | 'end'>): string {
+/** "Sunrise: Bedroom, Thu 2026-11-26 10:30-11:00 AM", with " (default)" after a daily default one */
+export function sunriseAlias(m: Pick<SunriseMeta, 'light' | 'date' | 'start' | 'end' | 'kind'>): string {
   const [y, mo, d] = m.date.split('-').map(Number)
   const dow = DOW[new Date(Date.UTC(y, mo - 1, d, 12)).getUTCDay()]
   const s = clock12(m.start)
   const e = clock12(m.end)
-  return `Sunrise: ${m.light}, ${dow} ${m.date} ${s.ap === e.ap ? `${s.t}-${e.t} ${e.ap}` : `${s.t} ${s.ap}-${e.t} ${e.ap}`}`
+  return `Sunrise: ${m.light}, ${dow} ${m.date} ${s.ap === e.ap ? `${s.t}-${e.t} ${e.ap}` : `${s.t} ${s.ap}-${e.t} ${e.ap}`}${m.kind === 'default' ? ' (default)' : ''}`
 }
 
 /** The HA automation config for one sunrise. stepS, settleS and windowEnd (HH:mm:ss) are fixed in use; the fixture test names them. */
@@ -259,7 +262,7 @@ export function buildSunrise(m: SunriseMeta, o: { stepS?: number; settleS?: numb
   return {
     id: sunriseId(m.light, m.date),
     alias,
-    description: `One-time sunrise on ${e}, ${m.date} ${start} to ${end} New York time: ${m.fromPercent}% ${m.fromKelvin}K up to `
+    description: `${m.kind === 'default' ? 'Daily default sunrise (Valkyrie light schedule) on' : 'One-time sunrise on'} ${e}, ${m.date} ${start} to ${end} New York time: ${m.fromPercent}% ${m.fromKelvin}K up to `
       + `${m.toPercent}% ${m.toKelvin}K in steps every ${step} s, then it stays on. A tick every minute resumes it after an HA restart or a `
       + 'failed step. It stops (and disables itself) if the light is turned off or changed by hand during the ramp, and disables itself when done.',
     mode: 'single',
