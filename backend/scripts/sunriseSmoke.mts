@@ -3,7 +3,7 @@
  * (GET /lights/sunrises, POST /lights/sunrise, DELETE /lights/sunrise/:id) against a fake Home Assistant.
  *
  * The builder is held to the live Bedroom automation of 2026-11-26 (scripts/fixtures/sunrise-bedroom-2026-11-26.json,
- * written by hand and tried on HA): the same config, plus only the facts block. The fake HA answers the way HA's
+ * written by hand and tried on HA): the same config with the 2026-11-30 fixes (fixed() below), plus only the facts block. The fake HA answers the way HA's
  * config API does (404 for a missing automation, a reload after a save that keeps the automation's on or off).
  * Nothing here talks to the real Home Assistant. Run from backend/:
  *   npx tsx scripts/sunriseSmoke.mts
@@ -53,6 +53,15 @@ ha.get('/api/logbook/:from', (q, r) => {
   logbookAsks.push({ from: q.params.from, entity: String(q.query.entity), end: String(q.query.end_time) })
   const a = logbook.get(String(q.query.entity)) ?? { status: 200, body: [] }
   r.status(a.status).json(a.body)
+})
+// HA's history API, minimal_response: one list per entity, the state at the start first
+const history = new Map<string, { state: string; last_changed: string }[]>()
+const historyAsks: { from: string; entity: string; end: string }[] = []
+ha.get('/api/history/period/:from', (q, r) => {
+  const entity = String(q.query.filter_entity_id)
+  historyAsks.push({ from: q.params.from, entity, end: String(q.query.end_time) })
+  const h = history.get(entity)
+  return h ? r.json([h]) : r.json([])
 })
 ha.get('/api/config/automation/config/:id', (q, r) => {
   const c = configs.get(q.params.id)
@@ -108,6 +117,24 @@ const req = async (method: string, p: string, body?: unknown) => {
 
 // ------------------------------------------------------------ the builder ---
 
+// The live automation as the builder makes it since 2026-11-30: the ramp's share goes through | float before p and k
+// use it (the first tick's 4.9e-05 came back from HA as text), and the closing line says missed when the light is not on.
+function fixed(c: Record<string, unknown>): Record<string, unknown> {
+  const x = structuredClone(c) as any
+  const v = x.actions[0].repeat.sequence[1].variables
+  v.p = v.p.replace(' * f)', ' * (f | float(0)))')
+  v.k = v.k.replace(' * f)', ' * (f | float(0)))')
+  const i = x.actions.findIndex((a: any) => a.action === 'logbook.log' && String(a.data.message).startsWith('finished:'))
+  const fin = x.actions[i]
+  const e = x.actions.find((a: any) => a.action === 'light.turn_on').target.entity_id
+  x.actions[i] = {
+    if: [{ condition: 'template', value_template: `{{ is_state('${e}', 'on') }}` }],
+    then: [fin],
+    else: [{ action: 'logbook.log', data: { ...fin.data, message: `missed: the light is {{ states('${e}') }}, so the sunrise never reached it` } }],
+  }
+  return x
+}
+
 const live = {
   version: 1, entity: 'light.dresser', light: 'Bedroom', date: '2026-11-26', start: '10:30', end: '11:00', armed: '10:30:00',
   fromPercent: 1, toPercent: 100, fromKelvin: 2200, toKelvin: 6500,
@@ -115,7 +142,7 @@ const live = {
 {
   const built = sr.buildSunrise(live, { stepS: 15, settleS: 60, windowEnd: '11:05:00' })
   const { variables, ...rest } = built
-  check('builder: the live Bedroom automation exactly', isDeepStrictEqual(rest, fixture), rest)
+  check('builder: the live Bedroom automation exactly, with the 2026-11-30 fixes', isDeepStrictEqual(rest, fixed(fixture)), rest)
   check('builder: plus only the facts block', isDeepStrictEqual(variables, { sunrise: live }) && Object.keys(built).length === Object.keys(fixture).length + 1, variables)
   check('builder: the defaults are 15 s steps, a 60 s settle and a window to 5 minutes past the end', isDeepStrictEqual(sr.buildSunrise(live), built))
   check('builder: the id', built.id === 'sunrise_bedroom_2026_11_26' && sr.SUNRISE_ID_RE.test(String(built.id)))
@@ -132,7 +159,12 @@ const live = {
   check('builder: an alias across noon', noon.alias === 'Sunrise: Office lamp, Sat 2026-12-05 11:45 AM-12:15 PM', noon.alias)
   check('builder: id from the light name', noon.id === 'sunrise_office_lamp_2026_12_05', noon.id)
   const ramp = ((noon.actions as any[])[0].repeat.sequence[1].variables) as Record<string, string>
-  check('builder: a ramp down is the same template', ramp.p === '{{ (80 + -60 * f) | round(0) | int }}', ramp)
+  check('builder: a ramp down is the same template', ramp.p === '{{ (80 + -60 * (f | float(0))) | round(0) | int }}', ramp)
+  check('builder: the share is a number before p and k use it', ramp.k.includes('* (f | float(0))') && !JSON.stringify(ramp).includes('* f)'), ramp)
+  const closing = (built.actions as any[]).find((x) => x.if?.[0]?.value_template === "{{ is_state('light.dresser', 'on') }}")
+  check('builder: finished only with the light on, else missed', closing?.then?.[0]?.data?.message === 'finished: 100% 6500K, staying on'
+    && (closing?.else?.[0]?.data?.message ?? '').startsWith("missed: the light is {{ states('light.dresser') }}")
+    && (built.actions as any[]).indexOf(closing) === (built.actions as any[]).length - 2, closing)
   const finalSend = (noon.actions as any[]).find((x) => x.action === 'light.turn_on')
   check('builder: the last brightness lands its percent', finalSend?.data.brightness === scale.haBrightnessFor(20), noon.actions)
   const tail = (built.actions as any[]).slice(1)
@@ -282,10 +314,12 @@ const live = {
   off('Office lamp', 'light.office_lamp', '2026-11-20', 'automation.sr_finished')
   off('TV Strip', 'light.tv_strip', '2026-11-21', 'automation.sr_stopped')
   off('Kitchen Light', 'light.kitche_light', '2026-11-22', 'automation.sr_no_log')
+  off('Table', 'light.nightsand', '2026-11-23', 'automation.sr_missed')
+  off('Bedroom', 'light.dresser', '2026-11-24', 'automation.sr_old_finished')
   logbook.set('automation.sr_finished', { status: 200, body: [
     { state: 'on', entity_id: 'automation.sr_finished' }, { message: 'triggered by time pattern', entity_id: 'automation.sr_finished' },
     { message: 'stopped mid-ramp: the light was turned off during the sunrise', entity_id: 'automation.sr_finished' },
-    { message: 'triggered by time pattern', entity_id: 'automation.sr_finished' }, { message: 'finished: 100% 6500K, staying on', entity_id: 'automation.sr_finished' },
+    { message: 'triggered by time pattern', entity_id: 'automation.sr_finished' }, { message: 'finished: 100% 6500K, staying on', entity_id: 'automation.sr_finished', when: '2026-11-20T12:01:00+00:00' },
     { state: 'off', entity_id: 'automation.sr_finished' },
   ] })
   logbook.set('automation.sr_stopped', { status: 200, body: [
@@ -293,17 +327,33 @@ const live = {
     { message: 'stopped at the end: the light was turned off during the sunrise', entity_id: 'automation.sr_stopped' },
   ] })
   logbook.set('automation.sr_no_log', { status: 500, body: { message: 'boom' } })
+  logbook.set('automation.sr_missed', { status: 200, body: [
+    { message: 'triggered by time pattern', entity_id: 'automation.sr_missed' },
+    { message: 'missed: the light is unavailable, so the sunrise never reached it', entity_id: 'automation.sr_missed' },
+  ] })
+  // built before 2026-11-30: "finished" with every send failed, the light unavailable all along
+  logbook.set('automation.sr_old_finished', { status: 200, body: [
+    { message: 'triggered by time pattern', entity_id: 'automation.sr_old_finished', when: '2026-11-24T11:30:00.08+00:00' },
+    { message: 'finished: 100% 6500K, staying on', entity_id: 'automation.sr_old_finished', when: '2026-11-24T12:01:00.33+00:00' },
+  ] })
+  history.set('light.dresser', [{ state: 'unavailable', last_changed: '2026-11-24T11:07:09+00:00' }])
+  // the office lamp finished on
+  history.set('light.office_lamp', [{ state: 'off', last_changed: '2026-11-20T11:00:00+00:00' }, { state: 'on', last_changed: '2026-11-20T11:30:01+00:00' }])
   logbookAsks.length = 0
   const r = await req('GET', '/lights/sunrises')
   const O = (a: string) => r.body?.sunrises?.find((s: { automation: string }) => s.automation === a)
   check('outcome: finished, the last line wins', r.status === 200 && O('automation.sr_finished')?.outcome === 'finished' && O('automation.sr_finished').changedAt === restart, O('automation.sr_finished'))
   check('outcome: stopped', O('automation.sr_stopped')?.outcome === 'stopped', O('automation.sr_stopped'))
+  check('outcome: missed, from its line', O('automation.sr_missed')?.outcome === 'missed', O('automation.sr_missed'))
+  check('outcome: an old "finished" with the light unavailable at that moment is missed', O('automation.sr_old_finished')?.outcome === 'missed', O('automation.sr_old_finished'))
+  const hAsk = historyAsks.find((x) => x.entity === 'light.dresser')
+  check('outcome: the light is read at the moment of the finished line', hAsk?.end === '2026-11-24T12:01:00.33+00:00' && hAsk.from === '2026-11-24T11:29:00.000Z', historyAsks)
   check('outcome: no line (the logbook failed) is null, the list still answers', O('automation.sr_no_log')?.outcome === null && O('automation.sr_no_log').sunrise?.date === '2026-11-22', O('automation.sr_no_log'))
   check('outcome: an on one is not looked up', O('automation.sunrise_bedroom_thu_2026_11_26_10_30_11_00_am')?.outcome === null
     && !logbookAsks.some((x) => x.entity.startsWith('automation.sunrise_bedroom')), logbookAsks)
   const ask = logbookAsks.find((x) => x.entity === 'automation.sr_finished')
   check('outcome: the logbook is read for that automation, from a minute before its start to half an hour past its window',
-    logbookAsks.length === 3 && ask?.from === '2026-11-20T11:29:00.000Z' && ask.end === '2026-11-20T12:35:00.000Z', logbookAsks)
+    logbookAsks.length === 5 && ask?.from === '2026-11-20T11:29:00.000Z' && ask.end === '2026-11-20T12:35:00.000Z', logbookAsks)
 }
 
 // ------------------------------------------------------------ stale lights ---

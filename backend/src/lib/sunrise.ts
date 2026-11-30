@@ -32,7 +32,14 @@ import { haBrightnessFor } from './lightScale.js'
 // - a run still going 10 minutes after the end (a Cync call that hung while
 //   the cloud was down) stops without the full-brightness send
 // - after the end it sends full brightness and the last kelvin, again a minute
-//   later, writes a logbook line and switches itself off
+//   later, writes a logbook line and switches itself off. The line is
+//   "finished:" only when the light is on by then; "missed:" when it is not
+//   (unavailable all along: on 2026-11-30 the Cync sign-in had expired, every
+//   send failed, and the run still wrote "finished")
+// - the ramp's share f goes through | float before p and k use it: HA turns a
+//   template's text back into a number only when it looks like one, and the
+//   first tick's share (4.9e-05) came back as text, so 99 * f repeated the text
+//   and the first step of every run failed until the next minute's tick
 //
 // Every sunrise carries its own facts as automation variables (`sunrise`), so
 // listing one never reads its templates.
@@ -280,9 +287,9 @@ export function buildSunrise(m: SunriseMeta, o: { stepS?: number; settleS?: numb
             {
               variables: {
                 f: `{% set x = (now() - ${S}).total_seconds() / ${span} %}{{ [[x, 0] | max, 1] | min }}`,
-                p: `{{ (${m.fromPercent} + ${m.toPercent - m.fromPercent} * f) | round(0) | int }}`,
+                p: `{{ (${m.fromPercent} + ${m.toPercent - m.fromPercent} * (f | float(0))) | round(0) | int }}`,
                 b: '{{ ((255 * p + 99) // 100) | int }}',
-                k: `{{ (${m.fromKelvin} + ${m.toKelvin - m.fromKelvin} * f) | round(0) | int }}`,
+                k: `{{ (${m.fromKelvin} + ${m.toKelvin - m.fromKelvin} * (f | float(0))) | round(0) | int }}`,
               },
             },
             send('{{ b }}', '{{ k }}'),
@@ -296,7 +303,11 @@ export function buildSunrise(m: SunriseMeta, o: { stepS?: number; settleS?: numb
       { delay: { seconds: settle } },
       offCheck('after the end'),
       send(last, m.toKelvin),
-      { action: 'logbook.log', data: { name: alias, message: `finished: ${m.toPercent}% ${m.toKelvin}K, staying on`, entity_id: self } },
+      {
+        if: [{ condition: 'template', value_template: `{{ is_state('${e}', 'on') }}` }],
+        then: [{ action: 'logbook.log', data: { name: alias, message: `finished: ${m.toPercent}% ${m.toKelvin}K, staying on`, entity_id: self } }],
+        else: [{ action: 'logbook.log', data: { name: alias, message: `missed: the light is {{ states('${e}') }}, so the sunrise never reached it`, entity_id: self } }],
+      },
       { action: 'automation.turn_off', target: { entity_id: self }, data: { stop_actions: false } },
     ],
   }

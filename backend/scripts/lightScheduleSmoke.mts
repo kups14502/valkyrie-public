@@ -301,6 +301,96 @@ function rig(o: { stored?: string | null } = {}) {
   check('turn on: a sunrise has it, a plain on', await follow.turnOn(R('light.dresser')) === null)
 }
 
+// ------------------------------------------------------------ inbox warnings ---
+
+{
+  const lw = await import('../src/lib/lightWatch.ts')
+  const MIN = 60_000
+  const rows = [mkRow('light.office_lamp', 'Office lamp'), mkRow('light.dresser', 'Bedroom'), mkRow('light.nightsand', 'Table')]
+  const meta = { ...ls.defaultSunrise(S, '2026-11-30', 'Bedroom')!, armed: '08:30:00' }
+  const env = {
+    t: ny('2026-11-30', '06:00'),
+    haDown: false,
+    cync: 'setup_error: User token invalid' as string | null,
+    sunrises: [{ id: 'sunrise_bedroom_2026_11_30', automation: 'automation.sr', meta, on: true, running: false }],
+    outcome: 'missed' as 'finished' | 'missed' | null,
+    posts: [] as { title: string; body: string; tag: string }[],
+    resolved: [] as string[],
+    kv: null as string | null,
+  }
+  const w = lw.createLightWatch({
+    rows: async () => { if (env.haDown) throw new Error('down'); return rows.map((r) => ({ ...r })) },
+    sunrises: async () => env.sunrises,
+    outcome: async () => env.outcome,
+    cyncProblem: async () => env.cync,
+    post: async (p) => { env.posts.push(p) },
+    resolve: (tag) => { env.resolved.push(tag) },
+    load: () => env.kv,
+    save: (v) => { env.kv = v },
+    now: () => env.t,
+  })
+  const at = async (hm: string) => { env.t = ny('2026-11-30', hm); await w.tick() }
+
+  await at('06:00')
+  check('watch: all clear at start resolves any item left from before', env.posts.length === 0 && isDeepStrictEqual(env.resolved, ['unavailable']), env)
+  env.resolved.length = 0
+  for (const r of rows) r.unavailable = true
+  await at('06:07')
+  await at('06:11')
+  check('watch: unavailable under 5 minutes says nothing', env.posts.length === 0, env.posts)
+  await at('06:12')
+  check('watch: every light down 5 minutes with Cync not loaded: one warn naming the re-auth script',
+    env.posts.length === 1 && env.posts[0].tag === 'unavailable' && env.posts[0].title === 'Every light is unavailable in Home Assistant'
+    && env.posts[0].body.includes('User token invalid') && env.posts[0].body.includes('Cync-Reauth.ps1'), env.posts)
+  await at('06:13')
+  check('watch: the same lights do not post again', env.posts.length === 1, env.posts)
+
+  await at('08:19')
+  check('watch: a sunrise more than 10 minutes off says nothing', env.posts.length === 1, env.posts)
+  await at('08:20')
+  check('watch: its light down 10 minutes before its start: can\'t run', env.posts.length === 2 && env.posts[1].tag === 'sunrise-sunrise_bedroom_2026_11_30'
+    && env.posts[1].title === 'Sunrise can\'t run: Bedroom is unavailable' && env.posts[1].body.startsWith('Mon Nov 30, 8:30 to 9:00 AM ET'), env.posts[1])
+  await at('08:40')
+  check('watch: can\'t run is said once', env.posts.length === 2, env.posts)
+  env.sunrises[0].on = false
+  await at('09:06')
+  check('watch: not read before 2 minutes past its window', env.posts.length === 2, env.posts)
+  await at('09:07')
+  check('watch: ran with the light unavailable: missed, same tag', env.posts.length === 3 && env.posts[2].title === 'Sunrise missed: Bedroom'
+    && env.posts[2].tag === 'sunrise-sunrise_bedroom_2026_11_30' && /unavailable, so the light never came on/.test(env.posts[2].body), env.posts[2])
+  await at('09:30')
+  check('watch: missed is said once, and kept across a restart', env.posts.length === 3 && JSON.parse(env.kv!).sunrise_bedroom_2026_11_30 === 'missed', env.kv)
+
+  rows[0].unavailable = false
+  await at('09:31')
+  check('watch: a light back: the item names the rest', env.posts.length === 4 && env.posts[3].title === 'Bedroom and Table are unavailable in Home Assistant', env.posts[3])
+  for (const r of rows) r.unavailable = false
+  await at('09:32')
+  check('watch: every light back resolves the item', isDeepStrictEqual(env.resolved, ['unavailable']) && env.posts.length === 4, env)
+
+  env.haDown = true
+  await at('10:00')
+  await at('10:05')
+  check('watch: HA not answering 5 minutes', env.posts.length === 5 && env.posts[4].title === 'Home Assistant does not answer' && env.posts[4].body.includes('10:00 AM ET'), env.posts[4])
+  env.haDown = false
+
+  // a can't-run that came back in time is resolved
+  const m2 = { ...meta, date: '2026-11-30', start: '11:00', end: '11:30', armed: '11:00:00' }
+  env.sunrises = [{ id: 'sunrise_table_2026_11_30', automation: 'automation.sr2', meta: { ...m2, entity: 'light.nightsand', light: 'Table' }, on: true, running: false }]
+  env.resolved.length = 0
+  rows[2].unavailable = true
+  await at('10:50')
+  await at('10:53')
+  check('watch: old ids are dropped, a new can\'t run', env.posts.at(-1)?.title === 'Sunrise can\'t run: Table is unavailable' && !('sunrise_bedroom_2026_11_30' in JSON.parse(env.kv!)), { p: env.posts.at(-1), kv: env.kv })
+  rows[2].unavailable = false
+  env.sunrises[0].on = false
+  env.outcome = 'finished'
+  const n = env.posts.length
+  await at('11:40')
+  check('watch: it finished after all: the can\'t run item is resolved, nothing new', env.posts.length === n && env.resolved.includes('sunrise-sunrise_table_2026_11_30'), env)
+  check('watch: words', lw.sunriseWhen({ date: '2026-12-05', start: '11:45', end: '12:15' }) === 'Sat Dec 5, 11:45 AM to 12:15 PM ET', lw.sunriseWhen({ date: '2026-12-05', start: '11:45', end: '12:15' }))
+}
+
 // ------------------------------------------------------------ the routes ---
 
 type St = { entity_id: string; state: string; attributes: Record<string, unknown>; last_updated: string; last_changed: string }
@@ -398,6 +488,22 @@ const req = async (method: string, p: string, body?: unknown) => {
     && mornings.find((m: any) => m.date === today)?.runs === 'a one-time sunrise in its place', mornings)
   check('schedule: the view has follow and sleep', r.body?.follow?.on === true && r.body.follow.running === true && r.body.follow.now?.mode === 'night'
     && /^every light off at 1:00 AM ET Sun-Thu nights and 2:00 AM ET Fri-Sat nights$/.test(r.body.sleep?.words ?? '') && !!r.body.sleep.next, r.body?.follow)
+
+  // a one-time sunrise saved by an older builder (before the 2026-11-30 fixes) is saved again as this one makes it.
+  // Two days out: reapplyDefaults (today and tomorrow, defaults only) never touches it, so only refreshSunrises can.
+  const later = ls.nextDate(tomorrow)
+  const lid = sr.sunriseId('Bedroom', later)
+  r = await req('POST', '/lights/sunrise', { sunrise: { ...oneTime, date: later, start: '07:00', end: '07:30', armed: '07:00:00' } })
+  const stale = structuredClone(configs.get(lid)) as any
+  stale.actions[0].repeat.sequence[1].variables.p = '{{ (1 + 99 * f) | round(0) | int }}'
+  configs.set(lid, stale)
+  await new Promise((res) => setTimeout(res, 1500))
+  await req('GET', '/lights')
+  r = await req('POST', '/lights/schedule', {})
+  const rebuilt = configs.get(lid)
+  check('schedule: a sunrise from an older builder is saved again, and stays on', r.status === 200 && rebuilt !== stale
+    && isDeepStrictEqual(rebuilt, sr.buildSunrise(sr.sunriseOf(rebuilt)!)) && autoOf(lid)?.state === 'on', rebuilt)
+  await req('DELETE', `/lights/sunrise/${lid}`)
 
   // light_sunrise for tomorrow takes the default's place
   r = await req('POST', '/lights/sunrise', { sunrise: { ...oneTime, date: tomorrow, start: '07:00', end: '07:30', armed: '07:00:00' } })

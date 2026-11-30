@@ -5,6 +5,7 @@ import { isDeepStrictEqual } from 'node:util'
 import type Database from 'better-sqlite3'
 import { openDb } from '../lib/db.js'
 import { createLightFollow } from '../lib/lightFollow.js'
+import { createLightWatch, type WatchSunrise } from '../lib/lightWatch.js'
 import { apiBrightness, haBrightnessFor, pctFromApi, pctFromHa } from '../lib/lightScale.js'
 import {
   buildSleep, defaultSunrise, mergeSchedule, nextDate, nextSleep, nyDateOf, ScheduleError, scheduleOf, sleepFactsOf, sunFacts, SLEEP_ID,
@@ -715,7 +716,8 @@ export type SunriseRow = {
   /** an off one: how its run ended, from the line it wrote in HA's logbook; null with no such line */
   outcome: SunriseOutcome
 }
-export type SunriseOutcome = 'finished' | 'stopped' | null
+/** missed: it ran, but the light was not on at the end (unavailable all along) */
+export type SunriseOutcome = 'finished' | 'stopped' | 'missed' | null
 
 const automationPath = (id: string) => `/api/config/automation/config/${id}`
 const haStates = async () => await haRequest('GET', '/api/states') as HAState[]
@@ -723,20 +725,37 @@ const automationOf = (states: HAState[], id: string) =>
   states.find((s) => s.entity_id?.startsWith('automation.') && s.attributes?.id === id)
 
 /**
- * The last "finished:" or "stopped ..." line the sunrise wrote in HA's logbook, from its start to well past its window.
- * HA's last_changed cannot tell: every restart sets it anew.
+ * The last "finished:", "missed:" or "stopped ..." line the sunrise wrote in HA's logbook, from its start to well past
+ * its window. HA's last_changed cannot tell: every restart sets it anew. A sunrise saved before 2026-11-30 wrote
+ * "finished" even with every send failed, so a "finished" also needs the light on at that moment, from HA's history.
  */
 async function sunriseOutcome(automation: string, m: SunriseMeta): Promise<SunriseOutcome> {
   const from = new Date(nyInstant(m.date, m.start) - 60_000).toISOString()
   const to = new Date(nyInstant(m.date, sunriseWindowEnd(m.end)) + 30 * 60_000).toISOString()
   const r = await haFetch('GET', `/api/logbook/${encodeURIComponent(from)}?entity=${encodeURIComponent(automation)}&end_time=${encodeURIComponent(to)}`, undefined, HA_TIMEOUT_MS)
   if (r.status !== 200) return null
-  const lines = (JSON.parse(r.text) as { message?: unknown }[]).map((e) => (typeof e?.message === 'string' ? e.message : ''))
-  for (let i = lines.length - 1; i >= 0; i--) {
-    if (lines[i].startsWith('finished:')) return 'finished'
-    if (lines[i].startsWith('stopped ')) return 'stopped'
+  const entries = JSON.parse(r.text) as { message?: unknown; when?: unknown }[]
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const line = typeof entries[i]?.message === 'string' ? entries[i].message as string : ''
+    if (line.startsWith('missed:')) return 'missed'
+    if (line.startsWith('stopped ')) return 'stopped'
+    if (line.startsWith('finished:')) {
+      const when = entries[i].when
+      const state = typeof when === 'string' ? await lightStateAt(m.entity, from, when).catch(() => null) : null
+      return state && state !== 'on' ? 'missed' : 'finished'
+    }
   }
   return null
+}
+
+/** The light's state in HA's history at an instant (the last change at or before it); null when HA has none. */
+async function lightStateAt(entity: string, from: string, at: string): Promise<string | null> {
+  const r = await haFetch('GET', `/api/history/period/${encodeURIComponent(from)}?filter_entity_id=${encodeURIComponent(entity)}`
+    + `&end_time=${encodeURIComponent(at)}&minimal_response&no_attributes`, undefined, HA_TIMEOUT_MS)
+  if (r.status !== 200) return null
+  const rows = (JSON.parse(r.text) as { state?: unknown }[][])[0] ?? []
+  const last = rows[rows.length - 1]
+  return typeof last?.state === 'string' ? last.state : null
 }
 
 async function automationConfig(id: string): Promise<Record<string, unknown> | null> {
@@ -881,24 +900,50 @@ function readHandled(): Handled {
 const slog = (msg: string, data?: unknown) => console.warn(`[lights schedule] ${msg}`, data ?? '')
 
 const sunriseConfigs = new Map<string, { stamp: string; meta: SunriseMeta | null }>()
-/** A sunrise has this light now: running, or switched on and from 3 minutes before its start to 2 past its window. */
-async function sunriseHolds(row: LightRow, now: number): Promise<boolean> {
-  const id = sunriseId(row.name, nyDateOf(now))
-  const a = automationOf(haSeen.autos, id)
-  if (!a || a.state === 'unavailable') return false
-  if (Number(a.attributes?.current) > 0) return true
-  if (a.state !== 'on') return false
+/** The sunrise an automation state is, read once per change of the state; undefined when HA did not answer. */
+async function sunriseMetaOf(a: HAState): Promise<SunriseMeta | null | undefined> {
+  const id = String(a.attributes?.id ?? '')
   const stamp = String(a.last_updated ?? '')
   let c = sunriseConfigs.get(id)
   if (!c || c.stamp !== stamp) {
     const config = await automationConfig(id).catch(() => undefined)
-    // not known: leave the light to it this time
-    if (config === undefined) return true
+    if (config === undefined) return undefined
     c = { stamp, meta: config ? sunriseOf(config) : null }
     sunriseConfigs.set(id, c)
   }
-  const m = c.meta
+  return c.meta
+}
+
+/** A sunrise has this light now: running, or switched on and from 3 minutes before its start to 2 past its window. */
+async function sunriseHolds(row: LightRow, now: number): Promise<boolean> {
+  const a = automationOf(haSeen.autos, sunriseId(row.name, nyDateOf(now)))
+  if (!a || a.state === 'unavailable') return false
+  if (Number(a.attributes?.current) > 0) return true
+  if (a.state !== 'on') return false
+  const m = await sunriseMetaOf(a)
+  // not known: leave the light to it this time
+  if (m === undefined) return true
   return !!m && now >= nyInstant(m.date, m.start) - 3 * 60_000 && now < nyInstant(m.date, sunriseWindowEnd(m.end)) + 2 * 60_000
+}
+
+/** Today's sunrises in HA, for the warnings (lib/lightWatch.ts). */
+async function todaysSunrises(now = Date.now()): Promise<WatchSunrise[]> {
+  const today = nyDateOf(now)
+  const out: WatchSunrise[] = []
+  for (const a of haSeen.autos) {
+    const id = String(a.attributes?.id ?? '')
+    if (!SUNRISE_ID_RE.test(id) || id.slice(-10).replaceAll('_', '-') !== today) continue
+    const meta = await sunriseMetaOf(a)
+    if (meta) out.push({ id, automation: a.entity_id!, meta, on: a.state === 'on', running: Number(a.attributes?.current) > 0 })
+  }
+  return out
+}
+
+/** HA's Cync entry when it is not loaded, as "<state>: <reason>"; null when it is loaded or there is none. */
+async function cyncProblem(): Promise<string | null> {
+  const entries = await haRequest('GET', '/api/config/config_entries/entry?domain=cync') as { state?: string; reason?: string | null }[]
+  const e = entries[0]
+  return !e || e.state === 'loaded' ? null : `${e.state}${e.reason ? `: ${e.reason}` : ''}`
 }
 
 let follow: ReturnType<typeof createLightFollow> | null = null
@@ -992,12 +1037,34 @@ async function ensureSleep(): Promise<void> {
   slog('saved the sleep-time automation', { weeknight: s.sleep.weeknight, weekend: s.sleep.weekend })
 }
 
+/**
+ * A sunrise of ours, switched on and more than 5 minutes from its start, that an older builder made is saved again
+ * as this one makes it (the 2026-11-30 fixes reach the ones already in HA). A reload keeps it on.
+ */
+async function refreshSunrises(now = Date.now()): Promise<void> {
+  for (const a of haSeen.autos) {
+    const id = String(a.attributes?.id ?? '')
+    if (!SUNRISE_ID_RE.test(id) || a.state !== 'on' || Number(a.attributes?.current) > 0) continue
+    const config = await automationConfig(id)
+    const m = config && ownSunrise(config) ? sunriseOf(config) : null
+    if (!m || now >= nyInstant(m.date, m.start) - 5 * 60_000) continue
+    const want = buildSunrise(m)
+    if (isDeepStrictEqual(config, want)) continue
+    await haRequest('POST', automationPath(id), want)
+    slog('saved a sunrise again with the current builder', id)
+  }
+}
+
 async function ensureStanding(): Promise<string[]> {
   const failed: string[] = []
   await ensureSleep().catch((e: Error) => { failed.push(`sleep time: ${e.message}`); slog('sleep time not saved', e.message) })
   await ensureDefaults().catch((e: Error) => { failed.push(`default sunrise: ${e.message}`); slog('default sunrise not saved', e.message) })
+  await refreshSunrises().catch((e: Error) => { failed.push(`sunrise update: ${e.message}`); slog('sunrise not updated', e.message) })
   return failed
 }
+
+const WARNED_KEY = 'lights:warned'
+let watch: ReturnType<typeof createLightWatch> | null = null
 
 /** Start following the sun and keeping the default sunrises and sleep time in HA. */
 export function startLightSchedule(): void {
@@ -1024,6 +1091,27 @@ export function startLightSchedule(): void {
   setTimeout(tick, 2_000).unref()
   setTimeout(() => { void ensureStanding() }, 5_000).unref()
   setInterval(() => { void ensureStanding() }, 10 * 60_000).unref()
+
+  // inbox warnings: a light unavailable, a sunrise that cannot run or did not reach its light
+  watch = createLightWatch({
+    rows: () => engine.lights(),
+    sunrises: () => todaysSunrises(),
+    outcome: (s) => sunriseOutcome(s.automation, s.meta),
+    cyncProblem,
+    post: async (p) => {
+      const { postInbox } = await import('../lib/inboxStore.js')
+      await postInbox({ source: 'lights', ...p })
+    },
+    resolve: (tag) => { void import('../lib/inboxStore.js').then((m) => m.resolveInbox('lights', tag)) },
+    load: () => kvGet(WARNED_KEY),
+    save: (v) => kvSet(WARNED_KEY, v),
+    now: () => Date.now(),
+    log: slog,
+  })
+  const w = watch
+  const watchTick = () => { w.tick().catch((e: Error) => slog('watch tick failed', e.message)) }
+  setInterval(watchTick, 60_000).unref()
+  setTimeout(watchTick, 15_000).unref()
 }
 
 const hm12 = (hm: string) => { const h = Number(hm.slice(0, 2)); return `${h % 12 || 12}:${hm.slice(3, 5)} ${h < 12 ? 'AM' : 'PM'}` }

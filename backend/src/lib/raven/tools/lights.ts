@@ -109,7 +109,7 @@ function statusOf(r: SunriseRow, now: number): Status {
   // on: waiting for its start, inside its window (a run between two ticks), or past it without ever finishing
   if (r.on) return !m || now < wallMs(m.date, m.start) ? 'scheduled' : now < wallMs(m.date, sunriseWindowEnd(m.end)) ? 'running' : 'missed'
   // off: the line its run wrote in HA's logbook says how it ended (HA's last_changed cannot: every restart sets it)
-  return r.outcome === 'finished' ? 'done' : r.outcome === 'stopped' ? 'stopped' : 'off'
+  return r.outcome === 'finished' ? 'done' : r.outcome === 'stopped' ? 'stopped' : r.outcome === 'missed' ? 'missed' : 'off'
 }
 
 const sunriseView = (r: SunriseRow, now: number) => (r.sunrise
@@ -168,7 +168,7 @@ export function registerLightTools(server: McpServer, ctx: RavenToolCtx): void {
       + 'entity id, on, off or unavailable, brightness percent and color (kelvin with the app\'s preset name, or rgb). pending: a change went '
       + 'out and the bulb has not confirmed it yet. Also every sunrise set in Home Assistant: light, date, start to end ET, the ramp, and '
       + 'status (scheduled; running; done: it finished; stopped: the light was turned off or changed by hand during it, or the ramp was held up past its end; off: switched off with no record of '
-      + 'how it ended, for example by hand in Home Assistant; missed: its time passed and it never ran); default: true marks one the daily default '
+      + 'how it ended, for example by hand in Home Assistant; missed: its time passed and it never ran, or it ran while the light was unavailable, so the light never came on); default: true marks one the daily default '
       + 'sunrise saved. And the standing schedule: the default sunrise (its wake times, and for today and tomorrow the default time and what '
       + 'runs: the default, a one-time sunrise in its place, or none and why), follow the sun (what it does now, and each light: following, '
       + 'paused since a change by hand, held by a sunrise or screen sync, off), and sleep time (when every light goes off, and the next one).',
