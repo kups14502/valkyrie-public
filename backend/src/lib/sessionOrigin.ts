@@ -53,3 +53,39 @@ export function ravenStartedIds(): Set<string> {
 
 export const originOf = (ids: Set<string>, sessionId: string | null | undefined): SessionOrigin =>
   (sessionId && ids.has(sessionId) ? 'raven' : 'brendon')
+
+// session_recover's record (lib/raven/tools/sessions.ts writes it): one of his
+// conversations Raven reopened, the pane it reopened it in, and when. Raven
+// treats that pane as its own for a week (watching, closing), and the Desk
+// lists it under Raven for as long. The origin record above is left alone, so
+// once the pane closes the conversation is his again: his closed list, not done.
+
+export const RECOVERED_KEY = 'raven:recovered'
+export const RECOVERED_KEEP_MS = 7 * 86_400_000
+export type RecoveredRec = { pane: string; at: string }
+
+export function recoveredMap(): Record<string, RecoveredRec> {
+  try {
+    const v = JSON.parse(getKv(RECOVERED_KEY) ?? '{}') as Record<string, RecoveredRec>
+    return v && typeof v === 'object' && !Array.isArray(v) ? v : {}
+  } catch {
+    return {}
+  }
+}
+
+/** Raven reopened this conversation in this pane within the week. */
+export const reopenedHere = (r: RecoveredRec | undefined, pane: string, now: number): boolean =>
+  Boolean(r) && r!.pane === pane && now - Date.parse(r!.at) <= RECOVERED_KEEP_MS
+
+/**
+ * Who opened the conversation in a pane, for the Desk: Raven when it started that conversation, or reopened it in
+ * that very pane with session_recover; Brendon otherwise. Two kv reads for a whole list.
+ */
+export function paneOrigins(now = Date.now()): (pane: string, sessionId: string | null | undefined) => SessionOrigin {
+  const started = ravenStartedIds()
+  const rec = recoveredMap()
+  return (pane, sessionId) => {
+    if (!sessionId) return 'brendon'
+    return started.has(sessionId) || reopenedHere(rec[sessionId], pane, now) ? 'raven' : 'brendon'
+  }
+}

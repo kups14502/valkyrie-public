@@ -76,10 +76,11 @@ import './desk.css'
 // Raven's sessions stay minimized in Raven until he opens one. A pane whose
 // conversation Raven started (session_start, or session_send opening a main
 // terminal: recorded when it starts, backend lib/sessionOrigin.ts, never
-// guessed) is not a tab and never fills the grid on its own: the Raven chip
-// at the strip's right end counts them, and opens the Raven card (the Raven
-// tab's rounded chat-box look) that lists them all. A pick there, or in
-// Sessions, puts that one on the Desk as a tab with the bird (kit/desk.ts
+// guessed), or one of his Raven reopened in it (session_recover), is not a
+// tab and never fills the grid on its own: the Raven chip at the strip's
+// right end counts them, and opens the Raven card (the Raven tab's rounded
+// chat-box look) that lists them all, each row with its context. A pick
+// there, or in Sessions, puts that one on the Desk as a tab with the bird (kit/desk.ts
 // layout.raven); closing its tab minimizes it into Raven again. The card's
 // open or folded state is kept per device, folded at first. Open, it sits right
 // of "Sessions" on the same row, over the tabs, so "Sessions" never moves. A
@@ -219,7 +220,7 @@ type PaneMeta = { title: string; area: string; project: string; folder: string; 
 /** x and y: where the menu opens, in the Desk's own px (under the tab or row it came from) */
 type Menu = { name: string; x: number; y: number; arm: boolean }
 
-/** Raven started the conversation in this pane (recorded at creation, backend lib/sessionOrigin.ts). */
+/** Raven started the conversation in this pane, or reopened it there (recorded by Raven's tools, backend lib/sessionOrigin.ts paneOrigins). */
 const byRaven = (s: TermSession) => s.startedBy === 'raven'
 
 /** Whether the Raven card is open or folded into its chip: kept per device, folded until he opens it. */
@@ -1280,7 +1281,7 @@ export default function Desk({ active }: ScreenProps) {
     const since = s.stateSince && st !== 'dead' ? ` for ${ago(s.stateSince, now)}` : ''
     const lines = [m.title, [m.area && areaName(m.area), m.project, `${word}${since}`].filter(Boolean).join(' · ')]
     if (m.where) lines.push(m.where)
-    if (byRaven(s)) lines.push('Started by Raven')
+    if (byRaven(s)) lines.push('Opened by Raven')
     if (st === 'asking' && s.ask) lines.push(s.ask)
     return lines.join('\n')
   }
@@ -1402,8 +1403,8 @@ export default function Desk({ active }: ScreenProps) {
       data-tone={ravenAsking ? 'ask' : undefined}
       data-on={(!!focus && ravens.some((s) => s.name === focus)) || undefined}
       aria-expanded={false}
-      aria-label={`Raven started ${ravens.length} ${ravens.length === 1 ? 'session' : 'sessions'}${ravenLit ? `, ${ravenLit} waiting on you` : ''}. Show them.`}
-      title="Show the sessions Raven started"
+      aria-label={`Raven opened ${ravens.length} ${ravens.length === 1 ? 'session' : 'sessions'}${ravenLit ? `, ${ravenLit} waiting on you` : ''}. Show them.`}
+      title="Show the sessions Raven opened"
       onPress={() => { setMenu(null); setRavenOpen(true) }}
     >
       <Icon name="raven" size={coarse ? 15 : 13} tone={ravenAsking ? 'acc2' : 'fg'} glow />
@@ -1424,6 +1425,7 @@ export default function Desk({ active }: ScreenProps) {
               <RavenCard
                 rows={ravens}
                 meta={metaOf}
+                areaName={areaName}
                 tip={tooltip}
                 view={view}
                 focus={focus}
@@ -1674,7 +1676,7 @@ export default function Desk({ active }: ScreenProps) {
 /** "Raven" with the bird, where a session Raven started shows outside its card (a pane's title row, a list). */
 function RavenTag() {
   return (
-    <span className="dk-rtag" title="Started by Raven">
+    <span className="dk-rtag" title="Opened by Raven">
       <Icon name="raven" size={11} tone="fg" />
       <span>Raven</span>
     </span>
@@ -1682,16 +1684,17 @@ function RavenTag() {
 }
 
 /**
- * The sessions Raven started, newest first: a press opens one in the focused
- * pane (or puts it back on the Desk), a right click or a long press opens its
- * menu. The card is the Raven composer's rounded box (kit/raven.css
- * .rv-compose) and each row is a row of the Raven tab's Connected column
+ * The sessions Raven opened (started, or reopened one of his), newest first,
+ * each with its context: a press opens one in the focused pane (or puts it
+ * back on the Desk), a right click or a long press opens its menu. The card
+ * is the Raven composer's rounded box (kit/raven.css .rv-compose) and each row is a row of the Raven tab's Connected column
  * (screens/messages.css .rv-crow), so the two read as one place. The chevron
  * folds it into the Raven chip at the strip's right end.
  */
-function RavenCard({ rows, meta, tip, view, focus, off, coarse, now, onOpen, onMenu, onFold }: {
+function RavenCard({ rows, meta, areaName, tip, view, focus, off, coarse, now, onOpen, onMenu, onFold }: {
   rows: TermSession[]
   meta: (s: TermSession) => PaneMeta
+  areaName: (area: string) => string
   tip: (s: TermSession) => string
   view: string[]
   focus: string | null
@@ -1704,11 +1707,11 @@ function RavenCard({ rows, meta, tip, view, focus, off, coarse, now, onOpen, onM
 }) {
   const n = rows.length
   return (
-    <section className="dk-raven rv-compose" aria-label="Sessions Raven started">
+    <section className="dk-raven rv-compose" aria-label="Sessions Raven opened">
       <div className="dk-raven-head">
         <Icon name="raven" size={coarse ? 16 : 14} tone="fg" glow />
         <span className="dk-raven-k">Raven</span>
-        <span className="dk-raven-n">{`started ${n} ${n === 1 ? 'session' : 'sessions'}`}</span>
+        <span className="dk-raven-n">{`opened ${n} ${n === 1 ? 'session' : 'sessions'}`}</span>
         <Press className="dk-raven-fold" aria-expanded aria-label="Fold Raven's sessions into a chip" title="Fold into a chip" onPress={onFold}>
           <Icon name={ChevronDown} size={coarse ? 17 : 14} tone="dim" />
         </Press>
@@ -1719,6 +1722,7 @@ function RavenCard({ rows, meta, tip, view, focus, off, coarse, now, onOpen, onM
             key={s.name}
             s={s}
             m={meta(s)}
+            areaName={areaName}
             tip={tip(s)}
             here={focus === s.name}
             on={view.includes(s.name)}
@@ -1733,9 +1737,10 @@ function RavenCard({ rows, meta, tip, view, focus, off, coarse, now, onOpen, onM
   )
 }
 
-function RavenRow({ s, m, tip, here, on, off, now, onOpen, onMenu }: {
+function RavenRow({ s, m, areaName, tip, here, on, off, now, onOpen, onMenu }: {
   s: TermSession
   m: PaneMeta
+  areaName: (area: string) => string
   tip: string
   here: boolean
   on: boolean
@@ -1751,6 +1756,8 @@ function RavenRow({ s, m, tip, here, on, off, now, onOpen, onMenu }: {
   const word = st === 'idle' && lit ? 'done' : WORD[st]
   const since = s.stateSince && st !== 'dead' ? ` ${ago(s.stateSince, now)}` : ''
   const note = here ? 'here' : on ? 'in view' : `${word}${since}`
+  // its context (Thor, Odin, a client area), as the Recover card's rows show it: a reopened one of his says which it is
+  const ctx = m.area ? areaName(m.area) : ''
   const { down, up, swallow } = useLongPress(() => onMenu(ref.current))
   return (
     <Press
@@ -1762,7 +1769,7 @@ function RavenRow({ s, m, tip, here, on, off, now, onOpen, onMenu }: {
       data-lit={lit || undefined}
       data-off={off || undefined}
       title={tip}
-      aria-label={`${m.title}, ${note}${s.ask && st === 'asking' ? `: ${s.ask}` : ''}`}
+      aria-label={`${m.title}${ctx ? `, ${ctx}` : ''}, ${note}${s.ask && st === 'asking' ? `: ${s.ask}` : ''}`}
       onContextMenu={(e) => {
         e.preventDefault()
         onMenu(ref.current)
@@ -1778,6 +1785,7 @@ function RavenRow({ s, m, tip, here, on, off, now, onOpen, onMenu }: {
     >
       {mark ? <StateIcon a={mark} size={14} className="dk-rrow-mark" /> : <span className="dk-row-nomark" aria-hidden />}
       <span className="rv-crow-name">{m.title}</span>
+      {ctx && <span className="dk-ctx">{ctx}</span>}
       <span className="rv-crow-note">{note}</span>
       {(m.folder || (st === 'asking' && s.ask)) && <span className="rv-crow-line">{st === 'asking' && s.ask ? s.ask : m.folder}</span>}
     </Press>
@@ -1959,7 +1967,7 @@ function SessionList({
   groups, ravens, meta, view, off, focus, closed, closedN, closedReady, recoverAreas, areaName, opening, recover, now, onPick, onReopen, onRecover, onClose,
 }: {
   groups: { area: string; projects: { project: string; rows: TermSession[] }[] }[]
-  /** the panes Raven started, newest first: a section of their own under his */
+  /** the panes Raven opened, newest first: a section of their own under his, each with its context */
   ravens: TermSession[]
   meta: (s: TermSession) => PaneMeta
   view: string[]
@@ -2006,8 +2014,10 @@ function SessionList({
       ),
     }
   }
-  const runRow = (s: TermSession) => {
+  const runRow = (s: TermSession, raven = false) => {
     const m = meta(s)
+    // the Raven section is not grouped by context, so each of its rows names its own
+    const ctx = raven && m.area ? areaName(m.area) : ''
     const st = paneState(s)
     const mark = markOf(st)
     const where = s.name === focus ? 'here' : view.includes(s.name) ? 'in view' : off.includes(s.name) ? 'off the desk' : ''
@@ -2015,6 +2025,7 @@ function SessionList({
       <Press key={s.name} className="dk-row" data-on={view.includes(s.name) || undefined} title={m.where} onPress={() => onPick(s.name)}>
         {mark ? <StateIcon a={mark} size={14} /> : <span className="dk-row-nomark" aria-hidden />}
         <span className={cx('dk-row-t', st === 'dead' && 'dk-row-dead')}>{m.title}</span>
+        {ctx && <span className="dk-ctx">{ctx}</span>}
         {m.folder && <span className="dk-row-f">{m.folder}</span>}
         <span className="dk-row-s">{where || WORD[st]}</span>
       </Press>
@@ -2077,18 +2088,18 @@ function SessionList({
               {f.open && g.projects.map((p) => (
                 <div key={p.project || '-'} className="dk-lp">
                   {p.project && <div className="dk-tsec-k">{p.project}</div>}
-                  <div className="dk-rows">{p.rows.map(runRow)}</div>
+                  <div className="dk-rows">{p.rows.map((s) => runRow(s))}</div>
                 </div>
               ))}
             </section>
           )
         })}
         {ravens.length > 0 && (() => {
-          const f = fold('run:raven', 'Started by Raven', ravens.length)
+          const f = fold('run:raven', 'Opened by Raven', ravens.length)
           return (
             <section className="dk-lg" data-raven>
               <h3 className="dk-k">{f.head}</h3>
-              {f.open && <div className="dk-rows">{ravens.map(runRow)}</div>}
+              {f.open && <div className="dk-rows">{ravens.map((s) => runRow(s, true))}</div>}
             </section>
           )
         })()}

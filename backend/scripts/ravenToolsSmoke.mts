@@ -360,6 +360,38 @@ const WAITING = [
 ].join('\n').replaceAll('%RULE%', '─'.repeat(60))
 // the same screen once the shell is done: "← 5 agents" lists other sessions, no work of its own
 const WAITED = WAITING.replace(' · 1 shell still running', '').replace(' · 1 shell ·', ' ·')
+// a named session on thor in a 120-column pane, idle at an empty ">" prompt: its titled rule is as wide as the pane, so
+// capture-pane -J glues it to the prompt line under it. Read as "asking" until 2026-12-02 (the title and path here
+// are neutral stand-ins of the same length; every rule, glyph and space is as captured)
+const TITLED_GLUED = [
+  '  Next: tell me whether to draft the reply covering just the sign-in check, or that plus the ownership',
+  '  question.',
+  '',
+  '✻ Cooked for 1m 12s · done 1:04 PM',
+  ' '.repeat(120),
+  `${'─'.repeat(102)} Backup-Runbooks ─> `,
+  '─'.repeat(120),
+  '  Opus 5 ~\\...\\Projects\\backup-docs (main) | eff xhigh 5h 38% wk 63%',
+  '  ⏵⏵ auto mode on (shift+tab to cycle) · ← 5 agents  ',
+  '',
+].join('\n')
+// the same pane with a permission prompt open where the prompt box was, and with its titled rule glued to the dialog
+const TITLED_DIALOG = [
+  '✻ Cooked for 1m 12s · done 1:04 PM',
+  ' '.repeat(120),
+  '─'.repeat(120),
+  ' Bash command',
+  '',
+  '   rm -rf build',
+  '',
+  ' Do you want to proceed?',
+  ' ❯ 1. Yes',
+  '   2. No',
+  '',
+  ' Esc to cancel · Tab to amend',
+  '',
+].join('\n')
+const TITLED_GLUED_DIALOG = `${'─'.repeat(102)} Backup-Runbooks ─ Bash command\n\n   rm -rf build\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n${'─'.repeat(120)}\n`
 
 const page = (key: string, after: string): TranscriptPage | null => {
   const t = transcripts.get(key)
@@ -1206,6 +1238,24 @@ agents.syncRoster()
   r = await call('session_send', { session: mainPane, text: 'The branch is ready for the release.' }, false)
   check('session_send: a relay run sends without Brendon', !r.isError && typed.length === 3 && typed[2].pane === mainPane && typed[2].text === 'The branch is ready for the release.' && acted > actedRelay, { r, typed })
 
+  // a named session whose full-width titled rule capture-pane glued to its empty prompt: idle, and typed into
+  {
+    const v = outsideMod.screenVerdict(TITLED_GLUED)
+    check('screenVerdict: a titled rule glued to the prompt reads idle', v.state === 'idle' && v.promptFound && v.promptEmpty && !v.background, v)
+    check('screenVerdict: the glued prompt with text in it reads typed', outsideMod.screenVerdict(TITLED_GLUED.replace('─> ', '─> hello')).state === 'typed')
+    check('screenVerdict: a titled pane with a permission prompt open still reads asking', outsideMod.screenVerdict(TITLED_DIALOG).state === 'asking'
+      && outsideMod.screenVerdict(TITLED_GLUED_DIALOG).state === 'asking', [outsideMod.screenVerdict(TITLED_DIALOG), outsideMod.screenVerdict(TITLED_GLUED_DIALOG)])
+    screensBy.set(mainPane, [TITLED_DIALOG])
+    r = await call('session_send', { session: mainPane, text: 'Draft the sign-in reply.', watch: false })
+    check('session_send: refused at a titled pane\'s permission prompt', r.isError && /not at Claude's prompt/.test(r.text) && typed.length === 3, r)
+    screensBy.set(mainPane, [TITLED_GLUED])
+    r = await call('session_send', { session: mainPane, text: 'Draft the sign-in reply.', watch: false })
+    check('session_send: a titled pane at its glued empty prompt is typed into', !r.isError && typed.length === 4 && typed[3].pane === mainPane && typed[3].text === 'Draft the sign-in reply.', { r, typed })
+    r = await call('session_screen', { session: mainPane })
+    check('session_screen: the titled pane reads idle', !r.isError && r.json?.state === 'idle', r.json ?? r.text)
+    screensBy.set(mainPane, [IDLE])
+  }
+
   // attachments: copied to thor, the path after the text
   r = await call('session_send', { session: mainPane, text: 'What is in this photo?', files: ['f1'] })
   check('session_send: attachment copied to thor', !r.isError && uploads.length === 1 && uploads[0].name === 'photo.jpg', { r, uploads })
@@ -2037,7 +2087,17 @@ agents.syncRoster()
     && resumed.at(-1)?.cols === 120 && resumed.at(-1)?.rows === 40 && !created.some((c) => c.newId === ids.laptop), resumed.at(-1))
   const wv = watch.getWatch(lPane)
   check('session_recover: watched as a job of his it reopened, old answers not news', wv?.job === true && wv.reopened === true && wv.baselined === true && wv.title === 'Photo recovery status', wv)
-  check('session_recover: his session stays his on the Desk', !originMod.ravenStartedIds().has(ids.laptop))
+  check('session_recover: never on record as one Raven started, so his closed list keeps it his', !originMod.ravenStartedIds().has(ids.laptop))
+  {
+    // the Desk's pane list (routes/terminal.ts): under Raven while it runs in the pane Raven reopened it in, and only there
+    const origin = originMod.paneOrigins(clock)
+    const later = originMod.paneOrigins(clock + 8 * 86_400_000)
+    check('session_recover: the Desk lists it under Raven in that pane', origin(lPane, ids.laptop) === 'raven', origin(lPane, ids.laptop))
+    check('session_recover: his own panes stay his on the Desk', origin('vk-9999999999', ids.laptop) === 'brendon' && origin(lPane, '00000000-0000-4000-8000-000000000000') === 'brendon'
+      && origin(lPane, '') === 'brendon' && origin('vk-9999999999', ids.printer) === 'brendon')
+    check('session_recover: a week on, the record has lapsed and it reads his', later(lPane, ids.laptop) === 'brendon')
+    check('session_recover: one Raven started still reads as Raven\'s in any pane', origin('vk-9999999999', ids.mine) === 'raven')
+  }
   let state = await tools.ravenSessionsState()
   check('session_recover: on the Watching card', state.watching.some((w) => w.pane === lPane && w.title === 'Photo recovery status' && w.state === 'idle'), state.watching)
   r = await call('sessions_closed', { area: 'Work' })
@@ -2068,6 +2128,8 @@ agents.syncRoster()
   r = await call('session_stop', { session: lPane }, false)
   check('session_stop: one it reopened closes without Brendon, not marked done', !r.isError && r.json.stopped === lPane && r.json.markedDone === false && /closed list/.test(r.json.note)
     && doneMarks.length === m0 && killed.includes(lPane) && thorStops.some((x) => x.sid === ids.laptop) && !watch.getWatch(lPane), r)
+  // the closed list (routes/hostLaunch.ts session-board) reads origin by conversation: his again, under its own area
+  check('session_stop: one it reopened is back with his closed ones', originMod.originOf(originMod.ravenStartedIds(), ids.laptop) === 'brendon')
   r = await call('session_done', { session: ids.laptop }, false)
   check('session_done: one it reopened, closed again, it may mark without Brendon', !r.isError && doneMarks.at(-1) === ids.laptop, r)
   doneMarks.splice(m0)
@@ -2132,10 +2194,34 @@ agents.syncRoster()
   check('session_recover area: a full pane list stops it and says so', !r.isError && r.json.reopened === 0 && /no room for more terminals/.test(r.json.stopped), r.json)
   resumeThrows = null
   boardUp = false
-  // past the 20 s copy of thor's list
+  // past the 20 s copy of thor's list: an exact id is still found in the last list read here (2026-12-02)
   clock += 21_000
+  const g0 = resumed.length
   r = await call('session_recover', { session: ids.garden })
-  check('session_recover: thor\'s list not answering opens nothing', r.isError && /not answering/.test(r.text), r)
+  check('session_recover: thor\'s list not answering, an exact id is found in the last list read and says so', !r.isError && r.json.sessionId === ids.garden
+    && resumed.length === g0 + 1 && resumed.at(-1)?.sessionId === ids.garden && /did not answer/.test(r.json.list ?? ''), r)
+  if (r.json?.pane) { states.set(r.json.pane, 'gone'); watch.removeWatch(r.json.pane) }
+  r = await call('session_recover', { session: 'garden' })
+  check('session_recover: thor\'s list not answering, a title fragment opens nothing', r.isError && /not answering/.test(r.text) && resumed.length === g0 + 1, r)
+  r = await call('sessions_closed', {}, false)
+  check('sessions_closed: thor\'s list not answering says so', r.json === null && /not answering/.test(r.text), r.text)
+  clock += 15 * MIN
+  r = await call('session_recover', { session: ids.garden })
+  check('session_recover: no list read in 15 minutes opens nothing', r.isError && /not answering/.test(r.text) && resumed.length === g0 + 1, r)
+  // a failed read is not held: thor back, the very next call reads it (it used to say "not answering" for 20 s more)
+  boardUp = true
+  r = await call('sessions_closed', {}, false)
+  check('sessions_closed: thor back answers at once, no failure held', !r.isError && Array.isArray(r.json?.sessions), r)
+  // thor not answering Raven's read, but the Desk's polls got the list in the last minute: that list answers
+  boardUp = false
+  ;(fakeIo as any).boardCached = () => board
+  ioMod.setRavenToolsIo(fakeIo)
+  r = await call('sessions_closed', {}, false)
+  check('sessions_closed: thor slow, the Desk\'s copy answers', !r.isError && Array.isArray(r.json?.sessions), r)
+  r = await call('sessions')
+  check('sessions: thor slow, the Desk\'s copy answers', Array.isArray(r.json?.thor), r.json)
+  delete (fakeIo as any).boardCached
+  ioMod.setRavenToolsIo(fakeIo)
   boardUp = true
 
   for (const w of watch.listWatches()) watch.removeWatch(w.key)

@@ -1866,7 +1866,9 @@ function ravenTests() {
       const st = deskBackend(page)
       const now = Date.now()
       const rp = (name, title, age) => ({ ...st.panes[1], name, sessionId: '', title, createdAt: now - age, state: 'idle', startedBy: 'raven' })
-      st.panes = [...st.panes, rp(RV.a, 'Raven job one', 200_000), rp(RV.b, 'Raven job two', 100_000)]
+      // job two opened at a work target, as one of his Raven reopened there reads (the API answers startedBy raven for
+      // that pane, backend lib/sessionOrigin.ts paneOrigins); job one's context is not known
+      st.panes = [...st.panes, rp(RV.a, 'Raven job one', 200_000), { ...rp(RV.b, 'Raven job two', 100_000), target: 'alpha' }]
       await page.goto('/m/desk')
       await deskUp(page)
       const snap = () => page.eval(() => {
@@ -1876,6 +1878,8 @@ function ravenTests() {
           frames: [...root.querySelectorAll('.dk-frame')].map((x) => x.getAttribute('data-name')),
           chip: root.querySelector('.dk-rchip .dk-rchip-n')?.textContent ?? null,
           card: [...root.querySelectorAll('.dk-raven .dk-rrow')].map((x) => x.querySelector('.rv-crow-name')?.textContent ?? ''),
+          ctx: [...root.querySelectorAll('.dk-raven .dk-rrow')].map((x) => x.querySelector('.dk-ctx')?.textContent ?? ''),
+          work: root.querySelector('.dk-tg[data-key="work"]')?.getAttribute('aria-label') ?? null,
         }
       })
       await t.step('Raven\'s sessions are no tab and no pane: the folded Raven chip counts them', async () => {
@@ -1890,6 +1894,7 @@ function ravenTests() {
         await until(page, () => document.querySelectorAll('.vl-page[data-active] .dk-raven .dk-rrow').length === 2, 'the Raven card did not list both')
         const d = await snap()
         t.check(d.card.join('|') === 'Raven job two|Raven job one', `the card lists ${JSON.stringify(d.card)}, newest first`)
+        t.check(!!d.work && d.ctx[0] === d.work && d.ctx[1] === '', `the rows' contexts read ${JSON.stringify(d.ctx)} (want the work section's name "${d.work}", then none)`)
         await tap(page, { sel: '.vl-page[data-active] .dk-raven .dk-rrow', text: /Raven job one/ })
         await until(page, (n) => !!document.querySelector(`.vl-page[data-active] .dk-tab[data-name="${n}"][data-focus]`), 'the picked Raven session is not a focused tab', [RV.a])
         await inView(page, [RV.a])

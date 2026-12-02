@@ -2,6 +2,7 @@ import { paneLimitState } from '../../accountSwitchCore.js'
 import { screenBusy } from '../../../terminal/paneState.js'
 import { ravenPost } from '../hooks.js'
 import { io } from './io.js'
+import { plainRules } from './outside.js'
 import { closeJob, isRavenJob } from './sessions.js'
 import { AUTO_CLOSE_MS, closesAt, getWatch, listWatches } from './watch.js'
 import { etClock } from './util.js'
@@ -39,7 +40,7 @@ export async function closeQuietJobs(): Promise<string[]> {
     if (p.clients > 0 || now - p.activityAt < AUTO_CLOSE_MS) continue
     const screen = await io.capturePrompt(p.name).catch(() => null)
     if (screen == null || screenBusy(screen)) continue
-    const v = paneLimitState(screen)
+    const v = paneLimitState(plainRules(screen))
     if (!v.promptFound || !v.promptEmpty) continue
     // a tool can change it while the screen is read: Raven typed into it, kept it, or stopped it
     const cur = getWatch(w.key)

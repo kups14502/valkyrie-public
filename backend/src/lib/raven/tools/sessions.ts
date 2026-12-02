@@ -3,7 +3,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { z } from 'zod'
 import { bump, getKv, setKv } from '../../agentsStore.js'
 import { failRunsForTmux } from '../../projectsStore.js'
-import { noteRavenStarted, ravenStartedIds } from '../../sessionOrigin.js'
+import { RECOVERED_KEEP_MS, RECOVERED_KEY, noteRavenStarted, ravenStartedIds, recoveredMap } from '../../sessionOrigin.js'
 import { paneLimitState } from '../../accountSwitchCore.js'
 import type { LaunchTargetInfo } from '../../../routes/hostLaunch.js'
 import { CLAUDE_EFFORTS, SESSION_NAME_RE, TARGET_RE, UUID_RE, type ClaudeEffort, type CreateOpts, type TermHost, type TermSession } from '../../../terminal/tmux.js'
@@ -87,8 +87,11 @@ function setMain(target: string, rec: MainRec | null): void {
 let targetsCache: { at: number; list: LaunchTargetInfo[] } | null = null
 let targetsLoad: Promise<LaunchTargetInfo[] | null> | null = null
 let targetsFailedAt = 0
-let boardCache: { at: number; rows: BoardRow[] | null } | null = null
-onIoReset(() => { targetsCache = null; targetsLoad = null; targetsFailedAt = 0; boardCache = null })
+let boardCache: { at: number; rows: BoardRow[] } | null = null
+/** The last list a read here got, for a lookup by exact conversation id while thor does not answer. */
+let boardGood: { at: number; rows: BoardRow[] } | null = null
+const BOARD_GOOD_MS = 15 * 60_000
+onIoReset(() => { targetsCache = null; targetsLoad = null; targetsFailedAt = 0; boardCache = null; boardGood = null })
 
 function loadTargets(): Promise<LaunchTargetInfo[] | null> {
   targetsLoad ??= io.launchTargets().catch(() => null).then((list) => {
@@ -119,12 +122,36 @@ async function targets(waitMs = 9_000): Promise<LaunchTargetInfo[] | null> {
   }
 }
 
-/** thor's session board, held 20 s: a name fragment is looked up there after the panes. */
+/**
+ * thor's session board, a good read held 20 s: a name fragment is looked up there after the panes. A failed read is
+ * not held, so the next call asks again, and it answers with the newest list any read on this box got in the last
+ * minute (hostLaunch's copy, which the Desk's own polls keep). On 2026-12-02 a failure held for 20 s and no fallback
+ * made every session tool say "not answering" for 5 minutes while the Desk still drew the list.
+ */
 async function board(): Promise<BoardRow[] | null> {
   if (boardCache && io.now() - boardCache.at < 20_000) return boardCache.rows
+  return readBoard()
+}
+
+/** A fresh read of thor's list (kept for board() and boardForId()), else the newest one this box read in the last minute. */
+async function readBoard(): Promise<BoardRow[] | null> {
   const rows = await io.boardSessions().catch(() => null)
+  if (!rows) return io.boardCached()
   boardCache = { at: io.now(), rows }
+  boardGood = { at: io.now(), rows }
   return rows
+}
+
+/**
+ * thor's list for finding one conversation by its exact id: board(), else the last list read here in the last
+ * 15 minutes. A closed conversation's row (title, folder, done or not) stays the same while it is closed, and the
+ * caller checks odin's panes, which are always current, for one running here. age is 0 for a current list.
+ */
+async function boardForId(): Promise<{ rows: BoardRow[]; age: number } | null> {
+  const rows = await board()
+  if (rows) return { rows, age: 0 }
+  if (boardGood && io.now() - boardGood.at < BOARD_GOOD_MS) return { rows: boardGood.rows, age: io.now() - boardGood.at }
+  return null
 }
 
 const isMainTarget = (t: LaunchTargetInfo) => t.phone && !t.project && t.exists
@@ -272,23 +299,12 @@ export async function closeJob(p: TermSession): Promise<{ killed: boolean; marke
 // session_recover reopens a closed conversation the way the Desk's Recover
 // does. One of his that Raven reopened counts as Raven's while it runs in that
 // pane, for watching and closing (session_stop, session_keep, the auto-close),
-// and for session_done for a week after. It stays his on the Desk: the origin
-// record (lib/sessionOrigin.ts) is left alone, so it comes back as one of his
-// tabs, and closing it leaves it on his closed list, not done.
+// and for session_done for a week after. The Desk lists it under Raven while it
+// runs in that pane (lib/sessionOrigin.ts paneOrigins, his words: "they should
+// all be under raven"). The origin record is left alone, so closing it leaves
+// it on his closed list, not done.
 
-const RECOVERED_KEY = 'raven:recovered'
-const RECOVERED_KEEP_MS = 7 * 86_400_000
 const RECOVERED_MAX = 300
-type RecoveredRec = { pane: string; at: string }
-
-function recoveredMap(): Record<string, RecoveredRec> {
-  try {
-    const v = JSON.parse(getKv(RECOVERED_KEY) ?? '{}') as Record<string, RecoveredRec>
-    return v && typeof v === 'object' && !Array.isArray(v) ? v : {}
-  } catch {
-    return {}
-  }
-}
 
 function noteRecovered(sessionId: string, pane: string): void {
   const now = io.now()
@@ -818,7 +834,7 @@ const folderOf = (cwd: string) => cwd.split(/[\\/]/).filter(Boolean).pop() ?? ''
 type RecoverPick =
   | { kind: 'running'; pane: TermSession }
   | { kind: 'outside'; sessionId: string; title: string }
-  | { kind: 'closed'; row: BoardRow; done: boolean }
+  | { kind: 'closed'; row: BoardRow; done: boolean; listAge?: number }
 
 const pickWords = (r: BoardRow) => `${boardTitle(r)} (${rowId(r)}, ${r.live === true ? 'running' : 'closed'})`
 
@@ -843,12 +859,12 @@ async function recoverPick(session: string, panes: TermSession[]): Promise<Recov
   if (id) {
     const p = livePane(id)
     if (p) return { kind: 'running', pane: p }
-    const rows = await board()
-    if (!rows) throw new RavenToolError("thor's session list is not answering, so whether it is closed is unknown. Nothing was opened.")
-    const row = rows.find((r) => rowId(r) === id)
+    const list = await boardForId()
+    if (!list) throw new RavenToolError("thor's session list is not answering and none was read in the last 15 minutes, so whether it is closed is unknown. Nothing was opened.")
+    const row = list.rows.find((r) => rowId(r) === id)
     if (!row) throw new RavenToolError(`thor's session list has no conversation ${id}`)
     if (row.live === true) return { kind: 'outside', sessionId: id, title: boardTitle(row) }
-    return { kind: 'closed', row, done: row.disposition === 'done' }
+    return { kind: 'closed', row, done: row.disposition === 'done', ...(list.age ? { listAge: list.age } : {}) }
   }
   const frag = s.toLowerCase()
   const hits = panes.filter((p) => !p.dead && p.mode !== 'shell' && p.label.toLowerCase().includes(frag))
@@ -940,7 +956,7 @@ export function registerSessionTools(server: McpServer, ctx: RavenToolCtx): void
       + 'closed counts his closed, not done sessions per area: sessions_closed lists them, session_recover reopens one.',
     inputSchema: {},
   }, () => toolRun(async () => {
-    const [panes, board, outside, names] = await Promise.all([io.listPanes(), io.boardSessions(), outsideSessions(true), areaNamer()])
+    const [panes, board, outside, names] = await Promise.all([io.listPanes(), readBoard(), outsideSessions(true), areaNamer()])
     const closed = board === null ? null : closedRows(board, panes)
     const now = io.now()
     const inPane = new Set(panes.map((p) => p.sessionId).filter(Boolean))
@@ -1299,6 +1315,7 @@ export function registerSessionTools(server: McpServer, ctx: RavenToolCtx): void
         pane: r.pane, label: r.label, sessionId: r.sessionId, area: names.name(typeof pick.row.area === 'string' ? pick.row.area : ''), state,
         ...(r.main ? { main: r.main, note: `the conversation of the ${r.main} main terminal: it is that main terminal again` } : {}),
         ...(pick.done ? { wasDone: true } : {}),
+        ...(pick.listAge ? { list: `thor's session list did not answer, so it was found in the list read ${Math.max(1, Math.round(pick.listAge / 60_000))} min ago` } : {}),
         ...(state === 'starting' ? { note: `opened, but Claude's prompt did not show within ${PROMPT_WAIT_MS / 1000} s: session_screen shows it` } : {}),
         watching: watch, open: `/m/ai/term/${r.pane}`,
       }

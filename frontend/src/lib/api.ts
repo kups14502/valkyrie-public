@@ -841,9 +841,9 @@ export type TermSession = {
   outputAt?: number
   // While asking: the question or the Next: line itself, one line. Empty otherwise.
   ask?: string
-  // Who opened the conversation in this pane: Raven (session_start, or session_send starting a
-  // main terminal) or Brendon. Recorded when the session starts (backend lib/sessionOrigin.ts),
-  // never guessed; 'brendon' on an older API.
+  // Who opened the conversation in this pane: Raven (session_start, session_send starting a main
+  // terminal, or session_recover reopening one of his in this pane) or Brendon. Recorded by Raven's
+  // tools (backend lib/sessionOrigin.ts paneOrigins), never guessed; 'brendon' on an older API.
   startedBy: 'raven' | 'brendon'
 }
 
