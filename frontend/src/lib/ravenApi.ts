@@ -206,9 +206,47 @@ export function patchSettings(s: RavenSettings, p: RavenSettingsPatch): RavenSet
 export const waitMsgChange = async (since: number, signal: AbortSignal): Promise<number> =>
   (await api.get<{ seq: number }>('/msg/changes', { params: { since }, signal, timeout: 40_000 })).data.seq
 
-/** The Messages badge: Raven's unread count is in `unread`. */
-export const fetchMsgCount = async (): Promise<{ unread: number; notify?: number; pending?: number }> =>
+/** The Messages badge: Raven's unread count is in `unread`, the rows on Needs you in `needs` (absent from an older backend). */
+export const fetchMsgCount = async (): Promise<{ unread: number; notify?: number; pending?: number; needs?: number }> =>
   (await api.get('/msg/count')).data
+
+// ---------- Needs you (backend lib/raven/needs.ts) ----------
+
+/** What a row waits on: a client's reply, a yes or no, a go-ahead, something to look at, a confirmed time. */
+export type NeedKind = 'reply' | 'decision' | 'approve' | 'look' | 'appointment'
+export type NeedDueState = 'overdue' | 'today' | 'later'
+/** One ticket under the tickets row of a work area: it opens in the PSA. */
+export type NeedTicket = { number: string; title: string; status: string; url: string }
+/** One row on Needs you: Raven's own (key r:<id>) or one read live from proposals, a feature or the tickets. */
+export type Need = {
+  key: string
+  source: 'raven' | 'auto'
+  id?: number
+  title: string
+  detail?: string
+  area: string
+  areaLabel: string
+  kind: NeedKind
+  /** when it began to wait (ISO), when known */
+  at: string | null
+  /** New York wall time: 'YYYY-MM-DD' or 'YYYY-MM-DDTHH:mm' */
+  due: string | null
+  dueState?: NeedDueState
+  /** an app path (/m/...) or an https link; null: nothing to open (the tickets row lists its tickets) */
+  open: string | null
+  count?: number
+  tickets?: NeedTicket[]
+  doneAt?: string
+  doneBy?: string
+}
+/** What waits on him now, in order, and what was done in the last 7 days. */
+export type NeedsPage = { items: Need[]; done: Need[]; count: number }
+
+export const fetchNeeds = async (): Promise<NeedsPage> => (await api.get<NeedsPage>('/raven/needs')).data
+/** A check: Raven's own row done, an automatic one put away until it changes. */
+export const needDone = async (key: string) => (await api.post<{ ok: true; item: Need }>('/raven/needs/done', { key })).data
+/** Back on the list, from Done. */
+export const needReopen = async (key: string) => (await api.post<{ ok: true }>('/raven/needs/reopen', { key })).data
 
 export const approveProposal = async (id: number, body: { how?: 'send' | 'draft'; body?: string; cc?: string[] } = {}) =>
   (await api.post<{ ok: boolean; proposal: Proposal }>(`/msg/proposals/${id}/approve`, body)).data

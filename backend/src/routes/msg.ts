@@ -13,6 +13,7 @@ import { PsaError, type Franchise } from '../lib/psa.js'
 import { franchiseConf } from '../lib/workConfig.js'
 import { RAVEN_CHANNEL } from '../lib/raven/types.js'
 import { brendonToRaven } from '../lib/raven/run.js'
+import { needsCount } from '../lib/raven/needs.js'
 
 // Valkyrie Messages: Brendon and his agents (lib/agents.ts). The UI reads and
 // posts here; thor's Work-Bridge.ps1 feeds mail and Teams in and runs the mail
@@ -88,7 +89,11 @@ router.get('/msg/overview', h((req, res) => {
 router.get('/msg/count', h((req, res) => {
   const visible = new Set(listChannels().filter((c) => !hiddenArea(req, c.area)).map((c) => c.id))
   const raven = visible.has(RAVEN_CHANNEL) ? unreadCounts().get(RAVEN_CHANNEL) : undefined
-  res.json({ unread: raven?.unread ?? 0, notify: raven?.notify ?? 0, pending: pendingProposals().filter((p) => visible.has(p.channelId)).length })
+  // needs: the rows on Needs you (lib/raven/needs.ts), the Raven tab's second badge; only where the Raven tab shows
+  res.json({
+    unread: raven?.unread ?? 0, notify: raven?.notify ?? 0, pending: pendingProposals().filter((p) => visible.has(p.channelId)).length,
+    needs: visible.has(RAVEN_CHANNEL) && !viaCloudflare(req) ? needsCount() : 0,
+  })
 }))
 
 router.get('/msg/changes', h(async (req, res) => {

@@ -1,0 +1,104 @@
+/* Needs you (RavenNeeds.tsx): what waits on him, at the top of the Raven tab's right column on a wide screen and in
+   the sheet the header's button opens on a phone (messages.css). Rows wrap, nothing is wider than the column, and
+   every color is a mode variable, so it reads on every scheme. Overdue is red: the scheme's acc2, the app's red alert
+   color (on the red and pink schemes, whose accent is red already, acc2 is their alert yellow). */
+
+.nd { min-width: 0; }
+.nd-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.nd-head h3 {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 12px 0 2px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: .16em;
+  text-transform: uppercase;
+  color: var(--fg);
+  text-shadow: var(--text-glow);
+}
+.nd-count { font-size: 10.5px; letter-spacing: 0; font-variant-numeric: tabular-nums; color: var(--fg); }
+.nd-toggle { position: relative; flex: none; margin-top: 12px; font-size: 11px; font-weight: 600; color: var(--dim); }
+.nd-toggle::after { content: ''; position: absolute; inset: -10px -4px; }
+.nd-toggle[aria-expanded='true'] { color: var(--fg); }
+@media (hover: hover) and (pointer: fine) { .nd-toggle:hover { color: var(--fg); } }
+.nd-empty { margin-top: 6px; }
+
+.nd-list { margin: 2px 0 0; padding: 0; list-style: none; }
+.nd-list > li + li { border-top: 1px solid var(--line); }
+.nd-done { margin-top: 10px; border-top: 1px dashed var(--line); }
+
+.nd-row { position: relative; }
+/* overdue: a red edge on the left; due today: the accent */
+.nd-row[data-tone='overdue'] { box-shadow: inset 2px 0 0 var(--acc2); }
+.nd-row[data-tone='today'] { box-shadow: inset 2px 0 0 var(--fg); }
+.nd-row[data-tone] .nd-main { padding-left: 9px; }
+.nd-line { display: flex; align-items: stretch; gap: 6px; }
+.nd-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+  min-height: 44px;
+  padding: 7px 2px 6px;
+  text-align: left;
+  text-decoration: none;
+  color: var(--text);
+  transition: background-color .15s;
+}
+button.nd-main, a.nd-main { cursor: pointer; }
+.nd-main[data-pressed] { background: color-mix(in srgb, var(--fg) 10%, transparent); }
+.nd-main:focus-visible { outline: 1px solid var(--line-strong); outline-offset: -1px; }
+@media (hover: hover) and (pointer: fine) {
+  button.nd-main:hover, a.nd-main:hover { background: color-mix(in srgb, var(--fg) 6%, transparent); }
+}
+.nd-title { font-size: 12.5px; line-height: 17px; color: var(--ink-hi); overflow-wrap: anywhere; }
+.nd-meta { display: flex; flex-wrap: wrap; gap: 0 6px; font-size: 11px; line-height: 15px; color: var(--dim); }
+.nd-meta > span { min-width: 0; overflow-wrap: anywhere; }
+/* the dot ends the part before it, so a wrapped line never starts with one */
+.nd-meta > span:not(:last-child)::after { content: '·'; margin-left: 6px; color: color-mix(in srgb, var(--dim) 70%, transparent); }
+.nd-due[data-tone='overdue'] { color: var(--acc2); text-shadow: 0 0 8px rgba(var(--acc2-rgb), calc(var(--glow-k) * .45)); font-weight: 600; }
+.nd-due[data-tone='today'] { color: var(--fg); }
+.nd-chev { position: absolute; top: 9px; right: 32px; color: var(--dim); transition: transform .15s var(--ease); }
+.nd-main[aria-expanded] { padding-right: 18px; }
+.nd-main[aria-expanded='true'] .nd-chev { transform: rotate(90deg); color: var(--fg); }
+
+/* the check: a ring that fills on press; on a done row it is filled, and puts the row back */
+.nd-check {
+  position: relative;
+  flex: none;
+  align-self: center;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border: 1px solid var(--line-strong);
+  border-radius: 50%;
+  color: transparent;
+  background: transparent;
+  transition: color .15s, background-color .15s, border-color .15s, box-shadow .15s;
+}
+.nd-check::after { content: ''; position: absolute; inset: -12px -8px; }
+.nd-check[data-pressed], .nd-check[data-done] { color: var(--plate-ink); background: var(--fg); border-color: var(--fg); box-shadow: var(--glow); }
+.nd-check:disabled { opacity: .5; }
+@media (hover: hover) and (pointer: fine) { .nd-check:not([data-done]):hover { color: var(--fg); border-color: var(--fg); } }
+
+.nd-row[data-done] .nd-title { color: var(--dim); text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--dim) 60%, transparent); }
+
+/* a work area's tickets that need him, under its row: each opens in the PSA */
+.nd-tickets { margin: 0 0 8px; padding: 0 0 0 12px; list-style: none; border-left: 1px solid var(--line); }
+.nd-tickets a { display: flex; flex-direction: column; gap: 1px; min-height: 40px; padding: 5px 4px; text-decoration: none; color: var(--text); }
+.nd-tickets a:focus-visible { outline: 1px solid var(--line-strong); outline-offset: -1px; }
+@media (hover: hover) and (pointer: fine) { .nd-tickets a:hover { background: color-mix(in srgb, var(--fg) 6%, transparent); } }
+.nd-t-title { font-size: 12px; line-height: 16px; overflow-wrap: anywhere; }
+.nd-t-meta { font-size: 10.5px; line-height: 14px; color: var(--dim); overflow-wrap: anywhere; }
+.nd-t-more { padding: 4px 4px 2px; font-size: 11px; color: var(--dim); }
+
+@media (pointer: coarse) {
+  .nd-check::after { inset: -12px -12px; }
+  .nd-toggle::after { inset: -14px -6px; }
+}

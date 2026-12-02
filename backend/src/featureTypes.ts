@@ -1,6 +1,6 @@
 import type { Router } from 'express'
 import type { MailFilter } from './lib/mailStore.js'
-import type { RavenToolGroup } from './lib/raven/types.js'
+import type { RavenNeedSource, RavenToolGroup } from './lib/raven/types.js'
 import type { FeatureAgentDef } from './lib/featureAgents.js'
 
 // What a feature adds to the API. Features are listed in features.ts and
@@ -22,10 +22,14 @@ export type BackendFeature = {
   mailFilters?: MailFilter[]
   /** runs once the API is listening (timers, pollers) */
   start?: () => void
-  /** what the feature adds to Raven, Brendon's assistant (lib/raven): MCP tools, and a plain-words status line for its prompt */
+  /**
+   * what the feature adds to Raven, Brendon's assistant (lib/raven): MCP tools, a plain-words status line for its prompt,
+   * and the rows it puts on Needs you (lib/raven/needs.ts), read live from its own data each time the list is read
+   */
   raven?: {
     tools?: RavenToolGroup
     status?: () => string | Promise<string>
+    needs?: () => RavenNeedSource[]
   }
   /** work agents the feature adds (lib/featureAgents.ts): brief, tools and approvable actions; Raven can ask them */
   agents?: FeatureAgentDef[]

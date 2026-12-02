@@ -73,7 +73,7 @@ function registerCore(server: McpServer, ctx: RavenToolCtx): void {
   }))
 
   server.registerTool('now', {
-    description: 'The live snapshot again: main terminals, watched sessions, agents, tasks, inbox, tickets per work area, the status line of each feature.',
+    description: 'The live snapshot again: main terminals, watched sessions, agents, tasks, inbox, tickets per work area, Needs you (your own open rows by id), the status line of each feature.',
     inputSchema: {},
   }, () => toolRun(() => ravenLiveSnapshot()))
 

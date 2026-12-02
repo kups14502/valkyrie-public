@@ -139,9 +139,26 @@
   box-shadow: var(--glow);
 }
 .rv-badge::before { content: attr(data-n); }
+/* how many rows wait on Needs you: the same pill, outlined, so it never reads as unread */
+.rv-nbadge {
+  margin-left: 4px;
+  min-width: 15px;
+  padding: 0 4px;
+  font-size: 9.5px;
+  line-height: 13px;
+  font-weight: 700;
+  letter-spacing: 0;
+  text-align: center;
+  color: var(--fg);
+  border: 1px solid var(--fg);
+  border-radius: 8px;
+  text-shadow: none;
+}
+.rv-nbadge::before { content: attr(data-n); }
 @media (max-width: 639px) {
-  /* the phone's tabs are icons: the count sits on the icon's corner */
+  /* the phone's tabs are icons: the count sits on the icon's corner, Needs you on the other */
   .vl-tab-prim .rv-badge { position: absolute; top: 5px; left: calc(50% + 5px); margin: 0; }
+  .vl-tab-prim .rv-nbadge { position: absolute; top: 5px; right: calc(50% + 5px); margin: 0; background: #000; }
 }
 
 /* ---------- the floating button: bottom-right ---------- */

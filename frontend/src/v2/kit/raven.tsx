@@ -489,14 +489,21 @@ export function RavenFiles({ files }: { files: RavenFile[] }) {
 // ------------------------------------------------------------- the badge ---
 
 /**
- * Raven's unread count on the Raven tab. The number is drawn by CSS from
- * data-n, so the tab's text stays its name (the tests and the palette find
- * tabs by it).
+ * Raven's unread count on the Raven tab, and beside it, outlined, how many rows wait on Needs you (the backend's
+ * /msg/count `needs`). The numbers are drawn by CSS from data-n, so the tab's text stays its name (the tests and the
+ * palette find tabs by it).
  */
 export function RavenBadge() {
-  const n = useRavenUnread().data?.unread ?? 0
-  if (!n) return null
-  return <span className="rv-badge" data-n={n > 99 ? '99+' : String(n)} title={`${n} unread`} aria-hidden />
+  const d = useRavenUnread().data
+  const n = d?.unread ?? 0
+  const needs = d?.needs ?? 0
+  if (!n && !needs) return null
+  return (
+    <>
+      {n > 0 && <span className="rv-badge" data-n={n > 99 ? '99+' : String(n)} title={`${n} unread`} aria-hidden />}
+      {needs > 0 && <span className="rv-nbadge" data-n={needs > 99 ? '99+' : String(needs)} title={`${needs} waiting on you`} aria-hidden />}
+    </>
+  )
 }
 
 // ------------------------------------------------------ the floating button ---

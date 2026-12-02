@@ -137,6 +137,33 @@ export type RavenNotice = {
   live?: string
 }
 
+/**
+ * What a row on Needs you (lib/raven/needs.ts) waits on: a client waiting on a reply, a yes or no, an approval (a "send
+ * it", a grant), something to look at, or a time a client confirmed.
+ */
+export type RavenNeedKind = 'reply' | 'decision' | 'approve' | 'look' | 'appointment'
+export const RAVEN_NEED_KINDS: readonly RavenNeedKind[] = ['reply', 'decision', 'approve', 'look', 'appointment']
+
+/** A row a feature puts on Needs you (featureTypes.ts `raven.needs`), read live each time the list is read: never stored. */
+export type RavenNeedSource = {
+  /** stable within the feature while the thing waits ('ask:p12', 'review') */
+  key: string
+  /** one short plain line */
+  title: string
+  detail?: string
+  /** an area key: a work area's, 'personal', or the feature's own (its agent's area) */
+  area: string
+  kind: RavenNeedKind
+  /** when it began to wait (ISO) */
+  at?: string | null
+  /** New York wall time: 'YYYY-MM-DD' or 'YYYY-MM-DDTHH:mm' */
+  due?: string | null
+  /** where a tap goes: an app path (/m/...) or an https link */
+  open?: string | null
+  /** a count row ("4 listings to review"): checked off, it stays away until the count grows past this */
+  count?: number
+}
+
 /** POST /api/raven/notify/clear: the state a live notice reported moved (now) or is over (no now). */
 export type RavenNoticeClear = {
   source: string

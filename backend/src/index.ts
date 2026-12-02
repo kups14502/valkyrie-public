@@ -49,6 +49,7 @@ import { startAccountSwitch } from './lib/accountSwitch.js'
 import { startBrief } from './lib/brief.js'
 import { startAgents } from './lib/agents.js'
 import { startRaven } from './lib/raven/run.js'
+import { setNeedFeeds } from './lib/raven/needs.js'
 import { startWorkFeeds } from './lib/workFeeds.js'
 import { resumeCaptures } from './lib/capture.js'
 import { addTrackedRepos } from './lib/trackedRepos.js'
@@ -249,6 +250,8 @@ server.listen(PORT, BIND, () => {
     startWorkFeeds()
   }
   for (const f of FEATURES) f.start?.()
+  // the rows each feature puts on Needs you (the Raven tab), read live whenever the list is read, Raven on or off
+  setNeedFeeds(FEATURES.flatMap((f) => (f.raven?.needs ? [{ id: f.id, needs: f.raven.needs }] : [])))
   // Raven, Brendon's assistant in the Raven tab, with what each feature gives it; RAVEN_OFF=1 keeps it idle
   if (process.env.RAVEN_OFF !== '1') {
     startRaven(FEATURES.flatMap((f) => (f.raven ? [{ id: f.id, tools: f.raven.tools, status: f.raven.status }] : [])))

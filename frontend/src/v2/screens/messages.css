@@ -78,6 +78,34 @@
 .rv-panel-n .rv-dot { width: 6px; height: 6px; }
 .rv-panel-wait.rv-n { min-width: 18px; padding: 0 5px; font-size: 10.5px; line-height: 16px; border-radius: 8px; background: var(--hot); }
 @media (hover: hover) and (pointer: fine) { .rv-panel-btn:hover { color: var(--fg); border-color: var(--panel-line); } }
+/* Needs you (RavenNeeds.tsx) where the column is not showing: a small pill, its count lit; it opens the list as a sheet */
+.rv-needs-btn {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  color: var(--dim);
+  background: transparent;
+  transition: color .15s, border-color .15s, box-shadow .15s, transform .12s var(--ease);
+}
+.rv-needs-btn::after { content: ''; position: absolute; inset: -6px -4px; }
+/* over the thread below, so its tap area past the header's edge is its own */
+.rv-needs-btn { z-index: 1; }
+.rv-needs-btn[data-n] { color: var(--text); border-color: var(--panel-line); }
+.rv-needs-btn[data-on] { color: var(--fg); border-color: var(--panel-line); box-shadow: var(--glow); }
+.rv-needs-btn[data-pressed] { transform: scale(.94); }
+.rv-needs-n { min-width: 18px; padding: 0 5px; font-size: 10.5px; line-height: 16px; text-align: center; font-variant-numeric: tabular-nums; color: var(--plate-ink); background: var(--fg); border-radius: 8px; text-shadow: none; }
+@media (hover: hover) and (pointer: fine) { .rv-needs-btn:hover { color: var(--fg); border-color: var(--panel-line); } }
+/* Needs you docked at the top of the column, a hairline under it */
+.rv-needs { padding-bottom: 8px; border-bottom: 1px solid var(--line-strong); }
 
 /* ---------- the thread ---------- */
 .rv-msgs {
@@ -332,7 +360,8 @@ html[data-motion='reduced'] .rv-pulse { animation: none; }
 /* the drawer (a narrow screen): over the thread from the header's right end, a dim layer under it; Escape, a
    press outside it or the button closes it */
 .rv-drawer-back { position: absolute; inset: 0; z-index: 4; background: rgba(0, 0, 0, .5); animation: vl-fade .14s linear both; }
-.rv-drawer {
+/* Needs you as a sheet (RavenNeeds.tsx): the drawer's look, the thread's full width */
+.rv-drawer, .rv-needs-sheet {
   position: absolute;
   top: 2px;
   right: 0;
@@ -349,10 +378,11 @@ html[data-motion='reduced'] .rv-pulse { animation: none; }
   scrollbar-width: none;
   animation: rv-drawer-in .16s var(--ease) both;
 }
-.rv-drawer::-webkit-scrollbar { display: none; }
+.rv-drawer::-webkit-scrollbar, .rv-needs-sheet::-webkit-scrollbar { display: none; }
+.rv-needs-sheet { width: min(28rem, 100%); padding-bottom: 8px; }
 @keyframes rv-drawer-in { from { opacity: 0; transform: translate3d(0, -6px, 0); } to { opacity: 1; transform: none; } }
-html[data-motion='reduced'] :is(.rv-drawer, .rv-drawer-back) { animation: none; }
-@media (prefers-reduced-motion: reduce) { :is(.rv-drawer, .rv-drawer-back) { animation: none; } }
+html[data-motion='reduced'] :is(.rv-drawer, .rv-drawer-back, .rv-needs-sheet) { animation: none; }
+@media (prefers-reduced-motion: reduce) { :is(.rv-drawer, .rv-drawer-back, .rv-needs-sheet) { animation: none; } }
 .rv-group h3 {
   margin: 12px 0 2px;
   font-size: 10px;
@@ -445,13 +475,15 @@ html[data-motion='reduced'] .rv-dot { animation: none; }
 .rv-wcard-status[data-fit='no'] { height: 0; margin-top: -3px; visibility: hidden; }
 
 /* the shell turns selection off; what he reads and types here can be copied */
-.rv-msgs, .rv-conn, .rv :is(input, textarea) { -webkit-user-select: text; user-select: text; }
+.rv-msgs, .rv-conn, .rv-needs-sheet, .rv :is(input, textarea) { -webkit-user-select: text; user-select: text; }
 
 /* a finger: every control here gets at least a 44 px target, drawn the same */
 @media (pointer: coarse) {
   .rv-stop.vl-link, .rv-prop-acts .vl-link, .rv-prop-decline .vl-link { position: relative; }
   .rv-stop.vl-link::after, .rv-prop-acts .vl-link::after, .rv-prop-decline .vl-link::after { content: ''; position: absolute; inset: -6px -8px; }
-  .rv-panel-btn::after { inset: -8px -6px; }
+  .rv-panel-btn::after, .rv-needs-btn::after { inset: -8px -6px; }
+  /* the iPad's tab bar sits right over the header: the button itself is taller, so its tap area still reaches 44 px */
+  .rv-needs-btn { min-height: 36px; }
   .rv-open::after { inset: -15px -6px; }
   .rv-ref { padding-block: 15px; margin-block: -15px; }
 }

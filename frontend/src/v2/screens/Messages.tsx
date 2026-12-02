@@ -6,7 +6,7 @@ import { Button, Press, toast } from '../kit/ui'
 import { ago, useTick } from '../kit/data'
 import { useIntent, type ScreenProps } from '../kit/shell'
 import { RavenComposer, RavenFiles, RavenPick } from '../kit/raven'
-import { RAVEN_KEY, addToThread, refreshRavenUnread, useRaven, useRavenDraft, type DraftSnap } from '../kit/ravenStore'
+import { RAVEN_KEY, addToThread, refreshRavenUnread, useRaven, useRavenDraft, useRavenNeeds, type DraftSnap } from '../kit/ravenStore'
 import { openFind, useFindProvider } from '../kit/findApi'
 import { feedsFromThread, liveLine, splitFeeds } from '../kit/ravenFeeds'
 import { addMenu, copyWithToast } from '../kit/menuApi'
@@ -18,6 +18,7 @@ import {
   RAVEN_OLDER, approveProposal, declineAllProposals, declineProposal, etTime, fetchRavenOlder, markRavenRead, ravenBusy, ravenStatusText, replyMetaLine,
   replyMetaTitle, searchRaven, sendRaven, stopRaven, type MailDraft, type Proposal, type RavenAgent, type RavenFeed, type RavenMsg, type RavenPage, type RavenSessionCopy, type Ref,
 } from '../../lib/ravenApi'
+import { NeedsList } from './RavenNeeds'
 import './messages.css'
 
 // The Raven tab (/m/raven; the file keeps its old name, Messages): one
@@ -28,7 +29,9 @@ import './messages.css'
 // updates through the Messages long-poll (/api/msg/changes). A wide screen
 // keeps a narrow "Connected" column on the right (main terminals, watched
 // sessions, agents, feeds); the button at the header's right end hides or shows it there, and on a narrow
-// screen (a phone) opens the same list as a drawer over the thread. Old links
+// screen (a phone) opens the same list as a drawer over the thread. Needs you (RavenNeeds.tsx), what waits on him,
+// sits at the top of that column; wherever the column is not showing, the header's "Needs you" button opens it as a
+// sheet over the thread instead. Old links
 // (/m/messages, ?c=<channel>) land here; ?compose=1 focuses the box. What he has typed, dictated or attached and
 // not sent is the thread's draft (kit/ravenDraft.ts): kept on this device across tab switches, reloads and
 // restarts, cleared only by the send.
@@ -134,6 +137,14 @@ export default function Messages({ active }: ScreenProps) {
   const drawer = showConn && active && !wide
   const draft = useRavenDraft()
   const ta = useRef<HTMLTextAreaElement>(null)
+  // Needs you: docked at the top of the column while it shows, else a sheet from the header's button
+  const needsQ = useRavenNeeds(active)
+  const docked = wide && side
+  const [showNeeds, setShowNeeds] = useState(false)
+  if (showNeeds && (!active || docked)) setShowNeeds(false)
+  const needsSheet = showNeeds && active && !docked
+  const needsBtn = useRef<HTMLButtonElement>(null)
+  const needsRef = useRef<HTMLDivElement>(null)
 
   // older pages, fetched on scroll-up; the live read always carries the newest 60
   const [older, setOlder] = useState<RavenMsg[]>([])
@@ -196,6 +207,30 @@ export default function Messages({ active }: ScreenProps) {
       document.removeEventListener('pointerdown', onDown, true)
     }
   }, [drawer])
+
+  // the Needs you sheet: the same, Escape or a press anywhere outside it closes it
+  useEffect(() => {
+    if (!needsSheet) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return
+      if (document.querySelector('.vk-menu, .vl-pal, [aria-modal="true"]') || (e.target as Element | null)?.closest?.('.vk-find')) return
+      e.preventDefault()
+      const inside = !!needsRef.current?.contains(document.activeElement)
+      setShowNeeds(false)
+      if (inside) needsBtn.current?.focus({ preventScroll: true })
+    }
+    const onDown = (e: PointerEvent) => {
+      const t = e.target as Element | null
+      if (!t || needsRef.current?.contains(t) || needsBtn.current?.contains(t) || t.closest?.('.vk-menu, .vl-toasts')) return
+      setShowNeeds(false)
+    }
+    window.addEventListener('keydown', onKey)
+    document.addEventListener('pointerdown', onDown, true)
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      document.removeEventListener('pointerdown', onDown, true)
+    }
+  }, [needsSheet])
 
   // ---- the list: stick to the newest, load older at the top ----
   // At the bottom the thread stays pinned there: new lines, Raven at work, a card or a picture that grows, the
@@ -541,6 +576,10 @@ export default function Messages({ active }: ScreenProps) {
   const glance = page ? glanceOf(page) : { working: 0, waiting: 0 }
   const connOpen = wide ? side : drawer
   const connLabel = `Working, watching and agents${glance.working ? `, ${glance.working} working` : ''}${glance.waiting ? `, ${plural(glance.waiting, 'proposal')} waiting` : ''}`
+  // a row's app path: the sheet closes and the place opens (a message or a card here, another tab)
+  const openNeed = (to: string) => { setShowNeeds(false); navigate(to) }
+  const needsN = needsQ.data?.count ?? 0
+  const needs = <NeedsList page={needsQ.data} failed={needsQ.isError} onOpen={openNeed} headId={docked ? 'rv-needs-head' : 'rv-needs-sheet-head'} />
 
   return (
     <div
@@ -574,6 +613,22 @@ export default function Messages({ active }: ScreenProps) {
           {/* a narrow header keeps the first word while Raven works; the live line at the end of the thread has the model and effort */}
           <span className="rv-status" data-state={page?.status} data-busy={busy || undefined} title={status || undefined}>{failed ? 'not answering' : busy && !wide ? status.split(' · ')[0] : status}</span>
           {busy && <Button kind="link" className="rv-stop" disabled={stop.isPending} onPress={() => stop.mutate()}>Stop</Button>}
+          {!docked && (
+            <Press
+              ref={needsBtn}
+              className="rv-needs-btn"
+              data-on={needsSheet || undefined}
+              data-n={needsN || undefined}
+              aria-expanded={needsSheet}
+              aria-controls="rv-needs-sheet"
+              aria-label={needsN ? `Needs you, ${needsN}` : 'Needs you'}
+              title="What waits on you"
+              onPress={() => { setShowConn(false); setShowNeeds((v) => !v) }}
+            >
+              <span>Needs you</span>
+              {needsN > 0 && <span className="rv-needs-n">{needsN}</span>}
+            </Press>
+          )}
           {page && (
             <Press
               ref={connBtn}
@@ -583,7 +638,7 @@ export default function Messages({ active }: ScreenProps) {
               aria-controls={wide ? 'rv-side' : 'rv-drawer'}
               aria-label={connLabel}
               title={wide ? (side ? 'Hide working, watching and agents' : 'Show working, watching and agents') : 'Working, watching and agents'}
-              onPress={() => (wide ? setSide(!side) : setShowConn((v) => !v))}
+              onPress={() => { setShowNeeds(false); if (wide) setSide(!side); else setShowConn((v) => !v) }}
             >
               <PanelRight size={15} strokeWidth={1.7} aria-hidden />
               {glance.working > 0 && <span className="rv-panel-n"><span className="rv-dot" data-state="working" aria-hidden />{glance.working}</span>}
@@ -596,6 +651,12 @@ export default function Messages({ active }: ScreenProps) {
           <>
             <div className="rv-drawer-back" aria-hidden />
             <aside id="rv-drawer" className="rv-conn rv-drawer" ref={drawerRef} aria-label="Working, watching and agents">{connected}</aside>
+          </>
+        )}
+        {needsSheet && (
+          <>
+            <div className="rv-drawer-back" aria-hidden />
+            <aside id="rv-needs-sheet" className="rv-needs-sheet" ref={needsRef} aria-labelledby="rv-needs-sheet-head">{needs}</aside>
           </>
         )}
         <div className="rv-msgs" ref={listRef} onScroll={onScroll}>
@@ -627,7 +688,12 @@ export default function Messages({ active }: ScreenProps) {
         </div>
         <RavenComposer draft={draft} sending={send.isPending} onSend={() => send.mutate(draft.snapshot())} placeholder="Message Raven" taRef={ta} tools={<RavenPick page={page} />} voiceOn={active} />
       </section>
-      {wide && side && connected && <aside id="rv-side" className="rv-conn rv-side" aria-label="Working, watching and agents">{connected}</aside>}
+      {docked && (
+        <aside id="rv-side" className="rv-conn rv-side" aria-label="Needs you, working, watching and agents">
+          <section className="rv-needs" aria-labelledby="rv-needs-head">{needs}</section>
+          {connected}
+        </aside>
+      )}
       {dragging && <div className="rv-drop" aria-hidden><span>Drop to attach to your message</span></div>}
     </div>
   )

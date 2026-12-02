@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { apiErrorText, fetchImgToken, imgTrusted } from '../../lib/api'
 import {
-  RAVEN_FILE_MAX, fetchMsgCount, fetchRaven, patchSettings, ravenFileUrl, saveRavenSettings, transcribeRaven, uploadRavenFile, waitMsgChange,
+  RAVEN_FILE_MAX, fetchMsgCount, fetchNeeds, fetchRaven, patchSettings, ravenFileUrl, saveRavenSettings, transcribeRaven, uploadRavenFile, waitMsgChange,
   type RavenPage, type RavenSettingsPatch,
 } from '../../lib/ravenApi'
 import { DRAFT_PREFIX, RAVEN_THREAD, createDraftStore, draftIds, type DraftFile, type DraftSnap } from './ravenDraft'
@@ -65,10 +65,19 @@ function useRavenLive(on: boolean, seq: number | undefined) {
   }, [on, known, qc])
 }
 
+/**
+ * Needs you (GET /api/raven/needs) while `on`: under RAVEN_KEY, so the Raven long-poll re-reads it with the thread. A
+ * feature's rows change with no Messages change, so a slow poll keeps them current too.
+ */
+export const NEEDS_KEY = ['raven', 'needs'] as const
+export function useRavenNeeds(on: boolean) {
+  return useQuery({ queryKey: NEEDS_KEY, queryFn: fetchNeeds, enabled: on, refetchOnWindowFocus: true, refetchInterval: 60_000, retry: 1 })
+}
+
 const UNREAD_KEY = 'raven-unread'
 
-/** Raven's unread count for the Raven tab's badge (GET /api/msg/count). */
-export function useRavenUnread(): Live<{ unread: number }> {
+/** Raven's unread count for the Raven tab's badge (GET /api/msg/count), and the rows on Needs you. */
+export function useRavenUnread(): Live<{ unread: number; needs?: number }> {
   return useLive(UNREAD_KEY, fetchMsgCount, 30_000)
 }
 

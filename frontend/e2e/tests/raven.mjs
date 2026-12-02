@@ -42,6 +42,12 @@
 //   photo      a thumbnail opens the picture full size in the app, not as a page; the X (44 px, top-right), a tap on the
 //              dark, Escape and a swipe down close it; a tap on the picture or a short drag does not; in the desktop app
 //              it starts under the strip (phone, ipad, desktop, app)
+//   needs      Needs you (src/v2/screens/RavenNeeds.tsx): docked at the top of the right column on a wide screen, a
+//              "Needs you" button with its count opening a sheet on a narrow one; rows in the backend's order, each its
+//              line and a grey line (area, age, due in ET, overdue in red: acc2), wrapping inside the screen; a tap
+//              opens the thread at a message, a link in a new tab, or a work area's tickets; the check posts done and the
+//              row leaves; Done shows the last 7 days and puts one back; the tab's outlined count (phone, ipad, desktop,
+//              and a bright and a deep scheme)
 //   down       /api/raven not answering: one plain line, no crash
 
 import { sleep } from '../lib/cdp.mjs'
@@ -110,6 +116,30 @@ function seed(now) {
   ]
 }
 
+// Needs you as the backend answers it (lib/raven/needs.ts needsView): already in order
+const NY_DAY = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' })
+function needsFixture(now) {
+  const t = (min) => iso(now - min * MIN)
+  const today = NY_DAY.format(now)
+  const yesterday = NY_DAY.format(now - 24 * 60 * MIN)
+  const items = [
+    { key: 'r:1', source: 'raven', id: 1, title: 'Renew the domain before it lapses?', area: 'personal', areaLabel: 'Personal', kind: 'decision', at: t(180), due: yesterday, dueState: 'overdue', open: '/m/raven?msg=107' },
+    { key: 'r:2', source: 'raven', id: 2, title: 'Site visit confirmed', area: 'area1', areaLabel: 'Work area one', kind: 'appointment', at: t(30), due: today, dueState: 'today', open: 'https://example.com/visit' },
+    { key: 'prop:7', source: 'auto', title: 'Reply to Pat Example', area: 'area1', areaLabel: 'Work area one', kind: 'reply', at: t(40), due: null, open: '/m/raven?msg=103&prop=7' },
+    { key: 'lab:ask:p3', source: 'auto', title: 'Lab: buy a domain for $12 a year?', detail: 'It pays for itself.', area: 'lab', areaLabel: 'Lab', kind: 'decision', at: t(60 * 26), due: null, open: '/m/dashboard/today' },
+    {
+      key: 'tickets:area1', source: 'auto', title: '2 tickets need you', area: 'area1', areaLabel: 'Work area one', kind: 'look', at: null, due: null, open: null, count: 2,
+      tickets: [
+        { number: 'T20261202.0001', title: 'Printer offline on the third floor', status: 'In Progress', url: 'https://example.com/t/1' },
+        { number: 'T20261202.0002', title: 'New hire laptop', status: 'New', url: 'https://example.com/t/2' },
+      ],
+    },
+    { key: 'r:3', source: 'raven', id: 3, title: 'Look at the nightly backup report: three jobs ran long and one copied nothing, the second time this week', area: 'server', areaLabel: 'Odin', kind: 'look', at: t(5), due: null, open: null },
+  ]
+  const done = [{ key: 'r:9', source: 'raven', id: 9, title: 'Send the printer quote?', area: 'area1', areaLabel: 'Work area one', kind: 'approve', at: t(300), due: null, open: null, doneAt: t(120), doneBy: 'raven' }]
+  return { items, done, count: items.length }
+}
+
 const header = (h, name) => {
   const k = Object.keys(h ?? {}).find((x) => x.toLowerCase() === name.toLowerCase())
   return k ? h[k] : undefined
@@ -147,6 +177,8 @@ export function ravenBackend(page, { filler = 0, replyMs = 400, down = false, un
     // set: the backend's read mark, the unread count follows it (never his own lines); unset: the fixed count above
     lastRead,
     sent: [], reads: [], uploads: [], stops: 0, decisions: [], olderGets: [], fileGets: [], picks: [], transcribes: [], declineAlls: [],
+    // Needs you: empty unless a test sets it (never the live list); its checks and put-backs
+    needs: { items: [], done: [], count: 0 }, needsDone: [], needsReopen: [],
     settings: {
       model: 'auto', effort: 'auto',
       rules: { simple: { model: 'sonnet', effort: 'low' }, complex: { model: 'opus', effort: 'high' }, voice: { model: 'sonnet', effort: 'low' }, background: { model: 'sonnet', effort: 'low' } },
@@ -190,7 +222,8 @@ export function ravenBackend(page, { filler = 0, replyMs = 400, down = false, un
     while (st.seq <= since && Date.now() - t0 < 6000) await sleep(80)
     return ok({ seq: st.seq })
   })
-  page.mock('/api/msg/count', () => ok({ unread: unreadNow(), notify: 0, pending: 0 }))
+  page.mock('/api/msg/count', () => ok({ unread: unreadNow(), notify: 0, pending: 0, needs: st.needs.count }))
+  page.mock('/api/raven/needs', () => ok(st.needs))
   page.mock('/api/plex/img-token', () => ok({ token: 'e2e-img', expiresAt: Date.now() + 12 * 3600_000 }))
   page.mock(/^\/api\/raven\/files\/[^/]+$/, ({ path, query }) => {
     st.fileGets.push({ path, token: query.token ?? null })
@@ -256,6 +289,17 @@ export function ravenBackend(page, { filler = 0, replyMs = 400, down = false, un
       st.agents = st.agents.map((a) => (!j.agentId || a.id === j.agentId ? { ...a, pending: Math.max(0, a.pending - ids.length) } : a))
       bump()
       return ok({ ok: true, declined: ids.length, ids })
+    }
+    if (w.method === 'POST' && (w.path === '/api/raven/needs/done' || w.path === '/api/raven/needs/reopen')) {
+      const back = w.path.endsWith('/reopen')
+      ;(back ? st.needsReopen : st.needsDone).push(j.key)
+      const n = (back ? st.needs.done : st.needs.items).find((x) => x.key === j.key)
+      if (!n) return { status: 404, body: { error: 'that is no longer waiting' } }
+      const items = back ? [...st.needs.items, { ...n, doneAt: undefined, doneBy: undefined }] : st.needs.items.filter((x) => x.key !== j.key)
+      const done = back ? st.needs.done.filter((x) => x.key !== j.key) : [{ ...n, doneAt: iso(Date.now()), doneBy: 'brendon' }, ...st.needs.done]
+      st.needs = { items, done, count: items.length }
+      bump()
+      return ok(back ? { ok: true } : { ok: true, item: done[0] })
     }
     if (w.method === 'POST' && w.path === '/api/raven/transcribe') {
       st.transcribes.push({ type: header(w.headers, 'Content-Type') ?? '', bytes: w.body.length })
@@ -2045,6 +2089,157 @@ export function ravenTests() {
         const followed = await page.eval(() => window.__thumbFollowed)
         t.check(followed.length >= 4 && followed.every((f) => !f), `a tap on the thumbnail followed its link: ${JSON.stringify(followed)}`)
         await fits(t, page, `${ROUTE} photo closed @${device}`)
+      },
+    })
+  }
+
+  // Needs you: docked at the top of the right column on a wide screen (desktop), else the header's button and a sheet
+  // (phone, iPad upright). The scheme runs: a bright accent (White) and a deep one (Violet), overdue still red (acc2).
+  const SCHEME_HEX = { white: '#f4f4f4', violet: '#bd00ff' }
+  for (const [device, scheme] of [['phone', null], ['ipad', null], ['desktop', null], ['desktop', 'white'], ['phone', 'violet']]) {
+    tests.push({
+      name: `raven:needs:${device}${scheme ? `:${scheme}` : ''}`,
+      group: 'raven',
+      device,
+      timeout: 300_000,
+      async run(t) {
+        const page = await t.page(scheme ? { storage: { 'valkyrie-accent': SCHEME_HEX[scheme] } } : undefined)
+        const st = ravenBackend(page)
+        st.needs = needsFixture(Date.now())
+        await page.goto(ROUTE)
+        await threadUp(page)
+        const touch = device !== 'desktop'
+        const wide = device === 'desktop'
+        // the tab's outlined count beside the unread one
+        await until(page, () => document.querySelector('.vl-nav .vl-tab-prim .rv-nbadge')?.getAttribute('data-n') === '6', 'the Raven tab does not show 6 waiting on you', [], UP_MS)
+        if (scheme) t.check(await page.eval((m) => document.documentElement.dataset.mode === m, scheme), `the scheme is not ${scheme}`)
+        if (wide) {
+          await until(page, () => !!document.querySelector('.rv-side .rv-needs .nd-row'), 'Needs you is not docked in the right column', [], UP_MS)
+          const dock = await page.eval(() => ({
+            first: document.querySelector('.rv-side')?.firstElementChild?.classList.contains('rv-needs'),
+            btn: !!document.querySelector('.rv-needs-btn'),
+            groups: [...document.querySelectorAll('.rv-conn .rv-group h3')].map((h) => h.textContent),
+          }))
+          t.check(dock.first && !dock.btn, `docked: first in the column ${dock.first}, header button ${dock.btn}`)
+          t.check(dock.groups[0] === 'Main terminals', `Connected under it starts with ${JSON.stringify(dock.groups)}`)
+        } else {
+          await until(page, () => /^Needs you6$/.test(document.querySelector('.rv-head .rv-needs-btn')?.textContent ?? ''), 'the header has no "Needs you 6" button', [], UP_MS)
+          const b = await page.eval(() => {
+            const el = document.querySelector('.rv-needs-btn')
+            const r = el.getBoundingClientRect()
+            const cx = r.left + r.width / 2
+            const hit = (y) => document.elementFromPoint(cx, y)?.closest('.rv-needs-btn') === el
+            // the tap height down its middle: the button and its tap area past its edges, up to whatever sits over it
+            let tall = 0
+            for (let y = Math.floor(r.top) - 16; y <= r.bottom + 16; y++) if (hit(y)) tall++
+            return { expanded: el.getAttribute('aria-expanded'), label: el.getAttribute('aria-label'), tall, right: r.right, W: document.documentElement.clientWidth, side: !!document.querySelector('.rv-side') }
+          })
+          t.check(b.expanded === 'false' && b.label === 'Needs you, 6' && !b.side && b.right <= b.W, `the button reads ${JSON.stringify(b)}`)
+          if (touch) t.check(b.tall >= 44, `the button's tap target is under 44 px: ${JSON.stringify(b)}`)
+          await page.tap({ sel: '.rv-needs-btn' }, { wait: 40_000 })
+          await until(page, () => !!document.querySelector('.rv-needs-sheet .nd-row') && document.querySelector('.rv-needs-btn')?.getAttribute('aria-expanded') === 'true', 'the button did not open the sheet')
+        }
+        const LIST = wide ? '.rv-side .rv-needs' : '.rv-needs-sheet'
+        await sleep(300)
+        const read = await page.eval((sel) => {
+          const box = document.querySelector(sel)
+          const br = box.getBoundingClientRect()
+          const x = document.createElement('i')
+          x.style.color = 'var(--acc2)'
+          document.body.append(x)
+          const hot = getComputedStyle(x).color
+          x.remove()
+          return {
+            head: box.querySelector('.nd-head h3')?.textContent,
+            toggle: box.querySelector('.nd-toggle')?.textContent ?? null,
+            rows: [...box.querySelectorAll('.nd-list:not(.nd-done) > .nd-row')].map((li) => {
+              const r = li.getBoundingClientRect()
+              const main = li.querySelector('.nd-main')
+              const due = li.querySelector('.nd-due')
+              const title = li.querySelector('.nd-title')
+              return {
+                title: title?.textContent, meta: [...li.querySelectorAll('.nd-meta > span')].map((x) => x.textContent).join(' · '), tone: li.dataset.tone ?? null,
+                dueColor: due ? getComputedStyle(due).color : null, tag: main?.tagName, href: main?.getAttribute('href') ?? null, target: main?.getAttribute('target') ?? null,
+                h: Math.round(main?.getBoundingClientRect().height ?? 0), th: Math.round(title?.getBoundingClientRect().height ?? 0),
+                inside: r.left >= br.left - 0.5 && r.right <= br.right + 0.5, check: li.querySelector('.nd-check')?.getAttribute('aria-label'),
+              }
+            }),
+            red: hot, W: document.documentElement.clientWidth, right: Math.round(br.right),
+          }
+        }, LIST)
+        t.check(read.head === 'Needs you6' && read.toggle === 'Done (1)', `the heading reads ${read.head}, the toggle ${read.toggle}`)
+        const titles = read.rows.map((r) => r.title)
+        t.check(JSON.stringify(titles) === JSON.stringify(st.needs.items.map((n) => n.title)), `the rows are not in the backend's order: ${JSON.stringify(titles)}`)
+        const [over, today, reply, ask, tickets, long] = read.rows
+        t.check(/^Personal · 3h ago · was due Yesterday$/.test(over?.meta ?? '') && over.tone === 'overdue' && over.dueColor === read.red,
+          `the overdue row reads ${JSON.stringify(over)} (red ${read.red})`)
+        t.check(/^Work area one · 30m ago · due Today$/.test(today?.meta ?? '') && today.tone === 'today', `the row due today reads ${JSON.stringify(today)}`)
+        t.check(/^Work area one · 4\dm ago$/.test(reply?.meta ?? '') && reply.tone === null, `the reply row reads ${JSON.stringify(reply)}`)
+        t.check(/^Lab · (26h|1d) ago$/.test(ask?.meta ?? ''), `the ask row reads ${JSON.stringify(ask)}`)
+        t.check(today?.tag === 'A' && today.href === 'https://example.com/visit' && today.target === '_blank', `a link row is not a link to a new tab: ${JSON.stringify(today)}`)
+        t.check(over?.tag === 'BUTTON' && tickets?.tag === 'BUTTON' && long?.tag === 'DIV', `the rows' kinds: ${JSON.stringify(read.rows.map((r) => r.tag))}`)
+        t.check((long?.th ?? 0) >= 30, `the long row did not wrap (${long?.th} px tall)`)
+        t.check(read.rows.every((r) => r.inside) && read.right <= read.W + 0.5, `a row runs past the list or the screen: ${JSON.stringify(read.rows.map((r) => r.inside))} right ${read.right} W ${read.W}`)
+        t.check(read.rows.every((r) => r.h >= 44), `a row is under 44 px tall: ${JSON.stringify(read.rows.map((r) => r.h))}`)
+        t.check(reply?.check === 'Done: Reply to Pat Example', `the check reads ${reply?.check}`)
+        if (touch) {
+          const hit = await page.eval((sel) => {
+            const c = document.querySelector(`${sel} .nd-check`)
+            const r = c.getBoundingClientRect()
+            const at = (x, y) => document.elementFromPoint(x, y)?.closest('.nd-check') === c
+            return { up: at(r.left + r.width / 2, r.top - 10), down: at(r.left + r.width / 2, r.bottom + 10), left: at(r.left - 6, r.top + r.height / 2) }
+          }, LIST)
+          t.check(hit.up && hit.down && hit.left, `the check's tap target is under 44 px: ${JSON.stringify(hit)}`)
+        }
+        await fits(t, page, `${ROUTE} needs @${device}`)
+        await t.shot(page, 'needs')
+
+        // a work area's tickets: the row opens the list, each ticket a link to a new tab
+        await page.tap({ sel: `${LIST} .nd-main`, text: '2 tickets need you' }, { wait: 40_000 })
+        await until(page, (sel) => document.querySelectorAll(`${sel} .nd-tickets a`).length === 2, 'the tickets row did not list its 2 tickets', [LIST])
+        const tk = await page.eval((sel) => [...document.querySelectorAll(`${sel} .nd-tickets a`)].map((a) => `${a.getAttribute('href')}|${a.getAttribute('target')}|${a.innerText.replace(/\s+/g, ' ')}`), LIST)
+        t.check(tk[0] === 'https://example.com/t/1|_blank|Printer offline on the third floor T20261202.0001 · In Progress', `the tickets read ${JSON.stringify(tk)}`)
+        await fits(t, page, `${ROUTE} needs tickets @${device}`)
+
+        // the check: done posted, the row leaves, the counts follow
+        await page.tap({ sel: `${LIST} .nd-check[aria-label="Done: Reply to Pat Example"]` }, { wait: 40_000 })
+        await waitFor(() => st.needsDone.length === 1, 20_000, 'POST /api/raven/needs/done').catch((e) => t.check(false, e.message))
+        t.check(st.needsDone[0] === 'prop:7', `done sent ${JSON.stringify(st.needsDone)}`)
+        await until(page, (sel) => ![...document.querySelectorAll(`${sel} .nd-list:not(.nd-done) .nd-title`)].some((x) => x.textContent === 'Reply to Pat Example')
+          && document.querySelector(`${sel} .nd-head h3`)?.textContent === 'Needs you5', 'the checked row did not leave the list', [LIST])
+        await until(page, () => document.querySelector('.vl-nav .vl-tab-prim .rv-nbadge')?.getAttribute('data-n') === '5', 'the tab count did not follow the check', [], 60_000)
+        if (!wide) await until(page, () => /^Needs you5$/.test(document.querySelector('.rv-needs-btn')?.textContent ?? ''), 'the header button did not follow the check')
+
+        // Done: the last 7 days, struck through; a check there puts one back
+        await page.tap({ sel: `${LIST} .nd-toggle` }, { wait: 40_000 })
+        await until(page, (sel) => document.querySelectorAll(`${sel} .nd-done .nd-row`).length === 2, 'Done did not show the 2 done rows', [LIST])
+        const dn = await page.eval((sel) => [...document.querySelectorAll(`${sel} .nd-done .nd-row`)].map((li) => ({
+          title: li.querySelector('.nd-title')?.textContent, strike: getComputedStyle(li.querySelector('.nd-title')).textDecorationLine, meta: [...li.querySelectorAll('.nd-meta > span')].map((x) => x.textContent).join(' · '),
+        })), LIST)
+        t.check(dn[0]?.title === 'Reply to Pat Example' && /^Work area one · done \d+s ago$/.test(dn[0].meta) && dn.every((d) => d.strike === 'line-through') && dn[1]?.title === 'Send the printer quote?',
+          `Done reads ${JSON.stringify(dn)}`)
+        await t.shot(page, 'done')
+        await page.tap({ sel: `${LIST} .nd-done .nd-check[aria-label="Put back on the list: Send the printer quote?"]` }, { wait: 40_000 })
+        await waitFor(() => st.needsReopen.length === 1, 20_000, 'POST /api/raven/needs/reopen').catch((e) => t.check(false, e.message))
+        t.check(st.needsReopen[0] === 'r:9', `put back sent ${JSON.stringify(st.needsReopen)}`)
+        await until(page, (sel) => [...document.querySelectorAll(`${sel} .nd-list:not(.nd-done) .nd-title`)].some((x) => x.textContent === 'Send the printer quote?'), 'the row put back is not on the list', [LIST])
+        await fits(t, page, `${ROUTE} needs done @${device}`)
+
+        // a tap on a row with a message: the sheet closes and the thread lights that message
+        await page.tap({ sel: `${LIST} .nd-main`, text: 'Renew the domain before it lapses?' }, { wait: 40_000 })
+        await until(page, () => document.querySelector('.rv [data-mid="107"]')?.dataset.flash !== undefined, 'the row did not bring its message into view, lit')
+        if (!wide) {
+          t.check(await page.eval(() => !document.querySelector('.rv-needs-sheet')), 'the sheet stayed open after a row opened its message')
+          // Escape and a tap outside close the sheet
+          await page.tap({ sel: '.rv-needs-btn' }, { wait: 40_000 })
+          await until(page, () => !!document.querySelector('.rv-needs-sheet'), 'the button did not open the sheet again')
+          await page.key('Escape')
+          await until(page, () => !document.querySelector('.rv-needs-sheet'), 'Escape did not close the sheet')
+          await page.tap({ sel: '.rv-needs-btn' }, { wait: 40_000 })
+          await until(page, () => !!document.querySelector('.rv-needs-sheet'), 'the button did not open the sheet a third time')
+          await page.tap({ sel: '.rv-compose textarea' }, { wait: 40_000 })
+          await until(page, () => !document.querySelector('.rv-needs-sheet'), 'a tap outside did not close the sheet')
+        }
       },
     })
   }

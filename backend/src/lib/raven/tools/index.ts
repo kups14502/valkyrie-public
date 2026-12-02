@@ -3,6 +3,7 @@ import { registerAgentTools } from './agents.js'
 import { closeQuietJobs } from './autoclose.js'
 import { registerLightScheduleTool, registerLightTools } from './lights.js'
 import { registerMediaTools } from './media.js'
+import { registerNeedsTools } from './needs.js'
 import { registerSessionTools, sessionsSnapshot, sessionsState, sessionTitles, titleFor, type RavenMain, type RavenWatch } from './sessions.js'
 import { registerThorFileTools } from './thorfiles.js'
 import { registerThreadTools } from './thread.js'
@@ -14,7 +15,7 @@ import { registerWorkTools } from './work.js'
 
 // Raven's tool groups (one file each under lib/raven/tools/) and the session
 // watcher. The run loop (lib/raven/run.ts) and routes/ravenMcp.ts use exactly
-// these four exports; the core tools (post, notebook_set, now, attachment,
+// these exports; the core tools (post, notebook_set, now, attachment,
 // attachments) are registered by the endpoint itself.
 //
 //   agents.ts    the work agents: status, channels, a question to one, pause, check, pending proposals
@@ -30,8 +31,10 @@ import { registerWorkTools } from './work.js'
 //   thread.ts    Raven's own thread, every message since it began: search, read in full
 //   lights.ts    the Home Assistant lights through Valkyrie's light engine: list, set, one-time sunrise ramps, and the standing schedule
 //   work.ts      tasks, projects, tickets per work area, inbox, calendar (and a new event), the morning brief
+//   needs.ts     Needs you, the list beside the thread of what waits on Brendon: Raven's own rows (add, list, update, done)
 
 export type { RavenMain, RavenWatch }
+export { needsSnapshot } from './needs.js'
 
 /** Every built-in Raven tool group, registered on one run's MCP server. */
 export const registerRavenTools: RavenToolGroup = (server, ctx) => {
@@ -46,6 +49,7 @@ export const registerRavenTools: RavenToolGroup = (server, ctx) => {
   registerLightTools(server, ctx)
   registerLightScheduleTool(server, ctx)
   registerWorkTools(server, ctx)
+  registerNeedsTools(server, ctx)
 }
 
 /** Starts what runs beside Raven: the relay watcher, and after each of its passes the jobs' auto-close. Called once by startRaven. */

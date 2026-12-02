@@ -8,6 +8,7 @@ import {
 import { hiddenAreas, isPaused } from '../lib/agents.js'
 import { proposalView } from '../lib/mailDraft.js'
 import { getRavenFile, MAX_FILE_BYTES, RavenFileError, saveRavenFile } from '../lib/raven/files.js'
+import { checkNeed, needsView, reopenNeed } from '../lib/raven/needs.js'
 import { clearNotice, ravenFeeds } from '../lib/raven/notices.js'
 import { brendonToRaven, ensureRavenChannel, postNotice, ravenStarted, ravenState, stopRaven, waitForReply, withTimeout } from '../lib/raven/run.js'
 import { ravenPickView, setRavenSettings } from '../lib/raven/settings.js'
@@ -182,6 +183,30 @@ router.get('/raven/settings', h((_req, res) => {
 router.post('/raven/settings', h((req, res) => {
   setRavenSettings(req.body)
   res.json(ravenPickView())
+}))
+
+// ---------------------------------------------------------- needs you ----
+// What waits on him (lib/raven/needs.ts): Raven's own rows and the ones read live from proposals, the features and the
+// tickets. The Raven tab shows it on the right (a sheet on the phone); a check marks a row done, and the Done toggle
+// shows the last 7 days, where a check puts one back.
+
+router.get('/raven/needs', h((_req, res) => {
+  res.json(needsView())
+}))
+
+const needKey = (req: Request): string => {
+  const k = (req.body ?? {}).key
+  if (typeof k !== 'string' || !/^[A-Za-z0-9:_.\-]{1,120}$/.test(k)) throw new AgentError(400, 'body: { key }')
+  return k
+}
+
+router.post('/raven/needs/done', h((req, res) => {
+  res.json({ ok: true, item: checkNeed(needKey(req), 'brendon') })
+}))
+
+router.post('/raven/needs/reopen', h((req, res) => {
+  reopenNeed(needKey(req))
+  res.json({ ok: true })
 }))
 
 // -------------------------------------------------------------- files ----

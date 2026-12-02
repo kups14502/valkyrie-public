@@ -25,7 +25,7 @@ import {
 } from './models.js'
 import { chooseRoute, needsRouter, ravenSettings, type Route } from './settings.js'
 import { ravenPush } from './push.js'
-import { ravenSnapshot, startRavenTools } from './tools/index.js'
+import { needsSnapshot, ravenSnapshot, startRavenTools } from './tools/index.js'
 import {
   RAVEN_CHANNEL, RAVEN_ID, RAVEN_NAME, type RavenEffort, type RavenMeta, type RavenNotice, type RavenSessionCopy, type RavenTier, type RavenToolCtx, type RavenToolGroup,
 } from './types.js'
@@ -837,7 +837,7 @@ export function withTimeout<T>(p: Promise<T>, ms: number, fallback: T): Promise<
   })
 }
 
-/** The live snapshot in a run's prompt (and the `now` tool): sessions, agents, tasks, inbox, tickets, features. */
+/** The live snapshot in a run's prompt (and the `now` tool): sessions, agents, tasks, inbox, tickets, Needs you, features. */
 export async function ravenLiveSnapshot(): Promise<string> {
   const out: string[] = []
   const part = (what: string, fn: () => void) => {
@@ -877,6 +877,7 @@ export async function ravenLiveSnapshot(): Promise<string> {
       out.push(`- ${f.label}: ${c.open} open, ${c.needsBrendon} need him, ${c.mine} assigned to him.`)
     }
   })
+  part('Needs you', () => { out.push(needsSnapshot()) })
   for (const f of features) {
     if (!f.status) continue
     const s = await withTimeout(Promise.resolve().then(() => f.status!()), 4_000, '')
