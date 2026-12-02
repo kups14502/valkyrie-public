@@ -542,11 +542,17 @@ export function newestRelays(channelId: string, kinds: string[]): Message[] {
  * watched sessions wrote that is kept under a message (meta.sessions). Every match, in that order.
  */
 export function findMessages(channelId: string, terms: string[], opts: {
-  any?: boolean; sessions?: boolean; author?: string; before?: number; after?: number
+  any?: boolean; sessions?: boolean; proposals?: boolean; author?: string; before?: number; after?: number
 } = {}): { id: number; score: number }[] {
   if (!terms.length) return []
   const files = "CASE WHEN json_valid(meta) THEN COALESCE((SELECT group_concat(json_extract(f.value, '$.name'), ' ') FROM json_each(meta, '$.files') f), '') ELSE '' END"
-  const hay = opts.sessions ? `lower(text || ' ' || ${files} || ' ' || meta)` : `lower(text || ' ' || ${files})`
+  // the proposals a message carries (its own, or folded into an agent's relay): title, outcome or reason, every value of the draft
+  const proposals = `COALESCE((SELECT group_concat(p.title || ' ' || p.result || ' ' || COALESCE((SELECT group_concat(t.atom, ' ')
+      FROM json_tree(CASE WHEN json_valid(p.payload) THEN p.payload ELSE '{}' END) t WHERE t.atom IS NOT NULL), ''), ' ')
+    FROM proposals p WHERE p.id = messages.proposalId OR (instr(messages.meta, 'proposalIds') > 0 AND p.id IN (
+      SELECT CAST(j.value AS INTEGER) FROM json_each(CASE WHEN json_valid(messages.meta) THEN messages.meta ELSE '{}' END, '$.relay.proposalIds') j))), '')`
+  const parts = ['text', files, ...(opts.sessions ? ['meta'] : []), ...(opts.proposals ? [proposals] : [])]
+  const hay = `lower(${parts.join(" || ' ' || ")})`
   const where = ['channelId = ?']
   const args: (string | number)[] = [channelId]
   if (opts.author) { where.push('author = ?'); args.push(opts.author) }

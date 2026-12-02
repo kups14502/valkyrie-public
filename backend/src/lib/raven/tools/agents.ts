@@ -1,14 +1,18 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { z } from 'zod'
-import { addEvent, getAgent, listAgents, listMessages, pendingProposals, type Agent } from '../../agentsStore.js'
+import { addEvent, getAgent, getProposal, listAgents, listMessages, pendingProposals, proposalCards, type Agent } from '../../agentsStore.js'
 import { checkNow, isPaused, setPaused, wake } from '../../agents.js'
+import { messageProposalIds, proposalRead, proposalsOf } from '../proposalRead.js'
 import { RAVEN_CHANNEL, RAVEN_ID, type RavenToolCtx } from '../types.js'
 import { clip, et, needBrendon, RavenToolError, toolRun } from './util.js'
 
 // The work agents (lib/agents.ts), as Raven sees them: who they are and what
-// they are doing, their channels, a question put to one, and their pending
-// proposals. Raven never approves or declines a proposal: the card is in the
-// DM and the decision is Brendon's.
+// they are doing, their channels, a question put to one, and their proposals,
+// each read in full (proposalRead.ts), waiting or decided. Raven never approves
+// or declines a proposal: the card is in the DM and the decision is Brendon's.
+
+/** The most a proposals answer holds; the rest are named, for proposal to read one by one. */
+const LIST_MAX_CHARS = 60_000
 
 // One more than the run that asks, so an agent-Raven exchange ends at the agents' MAX_HOP.
 // An agent's answer in the DM wakes Raven, and a question back wakes the agent:
@@ -45,15 +49,29 @@ export function registerAgentTools(server: McpServer, ctx: RavenToolCtx): void {
   }))
 
   server.registerTool('agent_channel', {
-    description: "An agent's own channel, oldest first (what it posted, what Brendon told it). agent is its id or name.",
+    description: "An agent's own channel, oldest first (what it posted, what Brendon told it). agent is its id or name. "
+      + 'A message that carries a proposal comes with the whole proposal: the draft or change in full, where it stands, and his decline reason.',
     inputSchema: { agent: z.string().max(80), limit: z.number().int().min(1).max(60).optional() },
   }, (a) => toolRun(() => {
     const agent = findAgent(a.agent)
+    const msgs = listMessages(agent.channelId, { limit: a.limit ?? 20 })
+    const props = proposalsOf(msgs)
+    const cards = proposalCards(RAVEN_CHANNEL, [...props.keys()])
     return {
       agent: agent.id, name: agent.name,
-      messages: listMessages(agent.channelId, { limit: a.limit ?? 20 }).map((m) => ({
-        id: m.id, at: et(m.createdAt), from: m.author, text: clip(m.text, 1500), proposal: m.proposalId ?? undefined,
-      })),
+      messages: msgs.map((m) => {
+        const ids = messageProposalIds(m)
+        return {
+          id: m.id, at: et(m.createdAt), from: m.author, text: clip(m.text, 1500),
+          ...(ids.length ? {
+            proposals: ids.map((id) => {
+              const p = props.get(id)
+              // the note on the card is this message's own text
+              return p ? proposalRead(p, { card: cards.get(id) ?? null, note: false }) : { id, state: 'no longer in Valkyrie' }
+            }),
+          } : {}),
+        }
+      }),
     }
   }))
 
@@ -103,9 +121,39 @@ export function registerAgentTools(server: McpServer, ctx: RavenToolCtx): void {
   }))
 
   server.registerTool('proposals', {
-    description: "Proposals waiting on Brendon (mail replies, ticket notes and changes). You cannot approve or decline them: point him at the card in this DM.",
-    inputSchema: {},
-  }, () => toolRun(() => pendingProposals().map((p) => ({
-    id: p.id, agent: getAgent(p.agentId)?.name ?? p.agentId, title: p.title, kind: p.kind, at: et(p.createdAt),
-  }))))
+    description: 'Proposals waiting on Brendon, each in full, exactly what its card shows: a mail\'s From, To, Cc, Subject, what it replies to '
+      + 'and the whole body with the closing and signature added under it; a ticket note\'s whole text; every field a ticket change sets, '
+      + 'new value and old; every field of a time entry, a completion or a new ticket. card is its message # in this thread. '
+      + 'agent narrows it to one agent (id or name). Read and quote from it when he asks what one says. You cannot approve or decline: he does that on the card.',
+    inputSchema: { agent: z.string().max(80).optional() },
+  }, (a) => toolRun(() => {
+    const list = pendingProposals(a.agent ? findAgent(a.agent).id : undefined)
+    if (!list.length) return a.agent ? `No proposal of ${findAgent(a.agent).name} is waiting.` : 'No proposal is waiting on Brendon.'
+    const cards = proposalCards(RAVEN_CHANNEL, list.map((p) => p.id))
+    const out: unknown[] = []
+    let size = 0
+    for (let i = 0; i < list.length; i++) {
+      const r = proposalRead(list[i], { card: cards.get(list[i].id) ?? null })
+      const len = JSON.stringify(r).length
+      if (out.length && size + len > LIST_MAX_CHARS) {
+        out.push({ more: list.slice(i).map((p) => ({ id: p.id, title: p.title })), note: 'proposal id N reads each of these in full' })
+        break
+      }
+      out.push(r)
+      size += len
+    }
+    return out
+  }))
+
+  server.registerTool('proposal', {
+    description: 'One proposal by its number, in full, waiting or long decided: exactly what its card shows (the mail with From, To, Cc, Subject, '
+      + 'what it replies to and the whole body; the ticket note; every change, new and old; every field), where it stands (waiting, approved, '
+      + 'done with what came of it, failed with the error, declined with his reason) and when he decided. card is its message # in this thread. '
+      + 'Secrets in it come back as [REDACTED]. Read only: he approves and declines on the card.',
+    inputSchema: { id: z.number().int().positive() },
+  }, (a) => toolRun(() => {
+    const p = getProposal(a.id)
+    if (!p) throw new RavenToolError(`no proposal #${a.id}`)
+    return proposalRead(p)
+  }))
 }

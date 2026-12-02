@@ -1,4 +1,5 @@
 import type { LightRow } from '../routes/lights.js'
+import type { CyncReauthResult } from './cyncReauth.js'
 import { nyInstant, sunriseWindowEnd, type SunriseMeta } from './sunrise.js'
 
 // Warnings in the inbox (source "lights") for what keeps the lights from
@@ -10,6 +11,12 @@ import { nyInstant, sunriseWindowEnd, type SunriseMeta } from './sunrise.js'
 //   a sunrise that did not reach its light (it ran while the light was
 //   unavailable, or it never ran). One item per sunrise, tag "sunrise-<id>";
 //   a "can't run" that turns out fine is resolved
+// - every light down 2 minutes: first it signs Cync in again on its own
+//   (lib/cyncReauth.ts, the stored password and the emailed code). Only a
+//   failed sign-in, or bulbs still down 10 minutes after a good one, reaches
+//   the inbox. A sign-in Cync did not need (the entry loads fine) means the
+//   bulbs are off the network, and the warning says so. Up to 3 tries an
+//   outage, 30 minutes apart
 //
 // WHY. On 2026-11-30 HA's Cync sign-in expired at 6:07 AM ET, every bulb went
 // unavailable, and the 8:30 AM default sunrise "finished" with every send
@@ -25,6 +32,12 @@ export const SUNRISE_DOWN_MS = 2 * 60_000
 export const SUNRISE_LEAD_MS = 10 * 60_000
 /** how it ended is read this long after its window closes */
 export const SUNRISE_AFTER_MS = 2 * 60_000
+/** every light down this long: sign Cync in again */
+export const REAUTH_AFTER_MS = 2 * 60_000
+export const REAUTH_RETRY_MS = 30 * 60_000
+export const REAUTH_TRIES = 3
+/** after a good sign-in the bulbs get this long to come back before the inbox hears of it */
+export const REAUTH_GRACE_MS = 10 * 60_000
 export const CYNC_REAUTH = 'C:\\Thor\\scripts\\Cync-Reauth.ps1'
 
 export type WatchPost = { level: 'warn'; title: string; body: string; tag: string; url: string }
@@ -41,6 +54,8 @@ export type WatchDeps = {
   outcome(s: WatchSunrise): Promise<WatchOutcome>
   /** HA's Cync entry when it is not loaded ("setup_error: User token invalid"); null when it is */
   cyncProblem(): Promise<string | null>
+  /** sign Cync in again (lib/cyncReauth.ts); absent: never tried, the warning says how to by hand */
+  reauth?(): Promise<CyncReauthResult>
   post(p: WatchPost): Promise<void>
   resolve(tag: string): void
   load(): string | null
@@ -72,6 +87,34 @@ export function createLightWatch(d: WatchDeps) {
   let haDownSince: number | null = null
   /** the lights in the open "unavailable" item; null: not known since start, so the first all-clear resolves any left over */
   let posted: string | null = null
+  /** the sign-ins tried while every light is down; gone when one is back */
+  let outage: { tries: number; lastAt: number; result: CyncReauthResult | undefined; okAt: number | null } | null = null
+  let ticking = false
+
+  async function maybeReauth(rows: LightRow[] | null, now: number): Promise<void> {
+    const allDown = !!rows && rows.length > 0 && rows.every((r) => r.unavailable)
+    if (!allDown) {
+      if (rows) outage = null
+      return
+    }
+    if (!d.reauth) return
+    const since = Math.max(...rows!.map((r) => downSince.get(r.entity_id) ?? now))
+    outage ??= { tries: 0, lastAt: -Infinity, result: undefined, okAt: null }
+    if (now - since < REAUTH_AFTER_MS || outage.tries >= REAUTH_TRIES || now - outage.lastAt < REAUTH_RETRY_MS) return
+    outage.tries += 1
+    outage.lastAt = now
+    let res: CyncReauthResult
+    try {
+      res = await d.reauth()
+    } catch (e) {
+      res = { ok: false, reason: (e as Error).message }
+    }
+    outage.result = res
+    // not a sign-in problem: no more tries this outage
+    if (res === null) outage.tries = REAUTH_TRIES
+    if (res?.ok) outage.okAt = d.now()
+    d.log?.('cync sign-in', res === null ? 'not needed, the entry loads' : res.ok ? 'signed in again' : res.reason)
+  }
 
   function readSaid(): Said {
     try {
@@ -97,9 +140,22 @@ export function createLightWatch(d: WatchDeps) {
       if (long.length) {
         key = long.map((r) => r.entity_id).sort().join(',')
         const all = long.length === rows.length
-        const cync = all ? await d.cyncProblem().catch(() => null) : null
+        const tried = all && d.reauth ? outage?.result : undefined
+        // signed in again: the bulbs get a while to come back first
+        if (tried?.ok && now < (outage!.okAt ?? now) + REAUTH_GRACE_MS) return
+        const cync = all && tried === undefined ? await d.cyncProblem().catch(() => null) : null
         title = all ? 'Every light is unavailable in Home Assistant' : `${listWords(long.map((r) => r.name))} ${long.length === 1 ? 'is' : 'are'} unavailable in Home Assistant`
-        body = cync
+        if (tried && !tried.ok) {
+          key += '|failed'
+          title = 'Cync sign-in failed: every light is unavailable'
+          body = 'Valkyrie tried to sign Home Assistant into Cync again and it failed: ' + tried.reason + '. On thor, run ' + CYNC_REAUTH + ' to do it by hand.'
+        } else if (tried?.ok) {
+          key += '|signed-in'
+          body = 'Valkyrie signed Home Assistant into Cync again 10 minutes ago, and the bulbs are still unavailable. Check they have power and Wi-Fi.'
+        } else if (tried === null) {
+          key += '|not-sign-in'
+          body = 'Home Assistant is signed into Cync, so the bulbs themselves are off the network. Check they have power (the wall switches) and Wi-Fi.'
+        } else body = cync
           ? `Home Assistant's Cync sign-in failed (${cync}). On thor, run ${CYNC_REAUTH} and enter the code Cync emails. Sunrises, follow the sun and sleep time do nothing until then.`
           : all
             ? `Every bulb dropped at once. That is most often Home Assistant's Cync sign-in expiring (its log says "Unable to refresh user token"): on thor, run ${CYNC_REAUTH}. If Cync is signed in, check the bulbs have power.`
@@ -161,22 +217,36 @@ export function createLightWatch(d: WatchDeps) {
 
   return {
     async tick(): Promise<void> {
-      const now = d.now()
-      let rows: LightRow[] | null = null
+      // a sign-in can take minutes (the code comes by mail): one tick at a time
+      if (ticking) return
+      ticking = true
       try {
-        rows = await d.rows()
-        haDownSince = null
-      } catch {
-        haDownSince ??= now
+        await tickNow()
+      } finally {
+        ticking = false
       }
-      if (rows) {
-        for (const r of rows) {
-          if (!r.unavailable) downSince.delete(r.entity_id)
-          else if (!downSince.has(r.entity_id)) downSince.set(r.entity_id, now)
-        }
-      }
-      await lightsItem(rows, now)
-      if (rows) await sunriseItems(rows, now)
     },
+  }
+
+  async function tickNow(): Promise<void> {
+    const now = d.now()
+    let rows: LightRow[] | null = null
+    try {
+      rows = await d.rows()
+      haDownSince = null
+    } catch {
+      haDownSince ??= now
+    }
+    if (rows) {
+      for (const r of rows) {
+        if (!r.unavailable) downSince.delete(r.entity_id)
+        else if (!downSince.has(r.entity_id)) downSince.set(r.entity_id, now)
+      }
+    }
+    await maybeReauth(rows, now)
+    // a sign-in can take minutes: the rest goes by the clock after it
+    const after = d.now()
+    await lightsItem(rows, after)
+    if (rows) await sunriseItems(rows, after)
   }
 }

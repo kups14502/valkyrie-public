@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import {
-  capturePane, capturePaneUndimmed, createSession, endScroll, killSession, listSessions, paneFacts, paneInMode, sendPaneKeys, typeLine, serverUp,
-  type CreateOpts, type TermSession,
+  capturePane, capturePaneUndimmed, createSession, endScroll, killSession, listSessions, odinTargets, paneFacts, paneInMode, sendPaneKeys, typeLine, serverUp,
+  type CreateOpts, type OdinTarget, type TermSession,
 } from '../../../terminal/tmux.js'
 import { pageFrom, paneTranscript, readerFor } from '../../../terminal/transcriptFeed.js'
 import type { TranscriptPage } from '../../../terminal/transcript.js'
@@ -41,6 +41,8 @@ export type RavenToolsIo = {
   /** the screen of a session that has no pane here (outside.ts); null when it cannot be read */
   outsideScreen: (sessionId: string) => Promise<string | null>
   launchTargets: () => Promise<LaunchTargetInfo[] | null>
+  /** odin's own launch targets (~/.config/valkyrie/odin-targets.json), the ones whose folder exists */
+  odinTargets: () => OdinTarget[]
   boardSessions: () => Promise<BoardRow[] | null>
   /** thor's board rows as last read (never waits; null when no read in the last minute worked) */
   boardCached: () => BoardRow[] | null
@@ -94,6 +96,11 @@ const real: RavenToolsIo = {
     return outsideIo.screen(o).catch(() => null)
   },
   launchTargets: () => launchTargets('thor', 8_000),
+  // only a list someone wrote: the stand-in home target opens Claude at a folder trust prompt nobody answers
+  odinTargets: () => {
+    const l = odinTargets()
+    return l.source === 'config' ? l.targets : []
+  },
   boardSessions: () => boardSessions(20_000),
   boardCached: () => boardNow()?.rows ?? null,
   markDone: (ids) => markSessionsDone(ids),

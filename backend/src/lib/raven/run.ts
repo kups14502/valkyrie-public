@@ -17,6 +17,7 @@ import { setRavenNoticeHandler, setRavenPoster, setRavenWaker, type NoticeOpts }
 import { ensureRavenChannel } from './channel.js'
 import { liveKey, liveTag, replaceLive, SOURCE_RE } from './notices.js'
 import { threadAuthor } from './history.js'
+import { messageProposalIds, proposalsOf } from './proposalRead.js'
 import { ravenBrief } from './brief.js'
 import { humanSize, pruneRavenFiles, ravenFilesFor } from './files.js'
 import {
@@ -817,9 +818,13 @@ const cutText = (m: Message): string => (m.text.length > 700
 function renderThread(): string {
   const msgs = listMessages(RAVEN_CHANNEL, { limit: HISTORY })
   if (!msgs.length) return '(nothing yet)'
+  const props = proposalsOf(msgs)
   return msgs.map((m) => {
     const files = m.meta.files?.length ? ` [files: ${m.meta.files.map((f) => `${f.name} (id ${f.id})`).join(', ')}]` : ''
-    const prop = m.proposalId ? ` [proposal #${m.proposalId}]` : ''
+    const ids = messageProposalIds(m)
+    const prop = ids.length
+      ? ` [${ids.map((id) => `proposal #${id}${props.get(id) ? `, ${props.get(id)!.status}` : ''}`).join('; ')}: proposal id N reads it in full]`
+      : ''
     const err = m.meta.error ? ' [failed]' : ''
     return `[${m.id} · ${etLabel(m.createdAt)}] ${threadAuthor(m)}: ${cutText(m)}${files}${prop}${err}${liveTag(m, etLabel)}`
   }).join('\n')

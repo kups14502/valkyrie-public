@@ -6,7 +6,7 @@ import { failRunsForTmux } from '../../projectsStore.js'
 import { noteRavenStarted, ravenStartedIds } from '../../sessionOrigin.js'
 import { paneLimitState } from '../../accountSwitchCore.js'
 import type { LaunchTargetInfo } from '../../../routes/hostLaunch.js'
-import { CLAUDE_EFFORTS, SESSION_NAME_RE, TARGET_RE, UUID_RE, type ClaudeEffort, type CreateOpts, type TermSession } from '../../../terminal/tmux.js'
+import { CLAUDE_EFFORTS, SESSION_NAME_RE, TARGET_RE, UUID_RE, type ClaudeEffort, type CreateOpts, type TermHost, type TermSession } from '../../../terminal/tmux.js'
 import { mayBeBusy, paneBusy, screenBusy, screenWaiting } from '../../../terminal/paneState.js'
 import type { TranscriptEntry } from '../../../terminal/transcript.js'
 import { modelFor, modelKeys, ravenModels } from '../models.js'
@@ -31,6 +31,11 @@ import { ago, clip, et, needBrendon, RavenToolError, toolRun } from './util.js'
 // Raven keeps at most one pane per main target (kv raven:mains, target to
 // pane), started the first time Raven needs it. Keys and labels always come
 // from thor's own list, never from here.
+//
+// A new session runs on thor or on odin. Odin's targets are its own
+// odin-targets.json (terminal/tmux.ts odinTargets), keyed odin-<thor's key>
+// for the same context; a key is looked up there first. Main terminals stay
+// on thor.
 //
 // Typing is one line. Claude Code reads a burst of keys as a paste, and a
 // newline inside a paste stays in the prompt, so a multi-line prompt is
@@ -251,12 +256,14 @@ export async function closeJob(p: TermSession): Promise<{ killed: boolean; marke
   const reopened = reopenedOnly(p)
   removeWatch(p.name)
   if (p.sessionId) removeWatch(watchKey('', p.sessionId))
-  const onThor = p.sessionId ? await io.stopOnThor(p.sessionId).catch(() => 'failed' as const) : 'none'
+  // a pane on odin runs its Claude here, not on thor: killing the pane ends it, and thor's board never lists it
+  const odin = p.host === 'odin'
+  const onThor = p.sessionId && !odin ? await io.stopOnThor(p.sessionId).catch(() => 'failed' as const) : 'none'
   const killed = (await io.killPane(p.name).catch(() => false)) || onThor === 'stopped'
   if (!killed) return { killed, markedDone: false, reopened }
   // a project run in that pane never reports now, as when the page stops it (routes/terminal.ts)
   try { failRunsForTmux(p.name, 'stopped before it reported') } catch (e) { console.error('[raven-tools] runs for', p.name, words(e)) }
-  const markedDone = p.sessionId && !reopened ? await io.markDone([p.sessionId]).catch(() => false) : false
+  const markedDone = p.sessionId && !reopened && !odin ? await io.markDone([p.sessionId]).catch(() => false) : false
   return { killed, markedDone, reopened }
 }
 
@@ -400,12 +407,16 @@ async function readyToType(p: TermSession): Promise<void> {
   if (!v.promptEmpty) throw new RavenToolError(`${p.label} has text typed in its prompt, so Brendon is typing there. Nothing was typed.`)
 }
 
-/** Copies DM attachments to thor and answers their paths there. */
-async function attach(ids: string[]): Promise<string[]> {
+/** Copies DM attachments to thor and answers their paths there; for a session on odin, their paths here. */
+async function attach(ids: string[], host: TermHost = 'thor'): Promise<string[]> {
   const out: string[] = []
   for (const id of ids) {
     const f = io.ravenFile(id)
     if (!f) throw new RavenToolError(`no attachment ${id}`)
+    if (host === 'odin') {
+      out.push(f.path)
+      continue
+    }
     try {
       out.push((await io.uploadToThor(f.file.name, await io.readFile(f.path))).path)
     } catch (e) {
@@ -471,27 +482,45 @@ async function openMain(t: { key: string; label: string }, launch: Launch = {}):
   return { pane, label, sessionId }
 }
 
-async function promptOrThrow(pane: string, label: string): Promise<void> {
+async function promptOrThrow(pane: string, label: string, host: TermHost = 'thor'): Promise<void> {
   const ready = await waitForPrompt(pane)
-  if (ready === 'dead') throw new RavenToolError(`${label} (${pane}) ended before Claude started: thor can be asleep or refusing the login. Nothing was typed.`)
+  if (ready === 'dead') {
+    const why = host === 'odin' ? 'Claude on odin exited at once' : 'thor can be asleep or refusing the login'
+    throw new RavenToolError(`${label} (${pane}) ended before Claude started: ${why}. Nothing was typed.`)
+  }
   if (ready === 'timeout') throw new RavenToolError(`${label} started (pane ${pane}) but Claude's prompt did not show within ${PROMPT_WAIT_MS / 1000} s. Nothing was typed; Brendon can look at /m/ai/term/${pane}.`)
 }
 
-const withFiles = (text: string, paths: string[]) => (paths.length ? `${text} (attached, on thor: ${paths.join(', ')})` : text)
+const withFiles = (text: string, paths: string[], host: TermHost = 'thor') => (paths.length ? `${text} (attached, on ${host}: ${paths.join(', ')})` : text)
 
-/** thor's launch target by key, checked as session_start checks it. Answers its label. */
-export async function checkTarget(target: string): Promise<{ key: string; label: string }> {
+type StartTarget = { key: string; label: string; host: TermHost; info?: LaunchTargetInfo }
+
+const odinKeys = (): string[] => io.odinTargets().map((t) => t.key)
+
+/** A launch target by key, odin's first, then thor's, checked as session_start checks it. Answers its label and host. */
+async function findTarget(target: string): Promise<StartTarget> {
   const key = target.trim().toLowerCase()
+  const odin = io.odinTargets().find((t) => t.key === key)
+  if (odin) return { key, label: odin.label, host: 'odin' }
   const list = await targets()
   const t = list?.find((x) => x.key === key)
-  if (list && !t) throw new RavenToolError(`thor has no launch target "${target}". Targets: ${list.filter((x) => x.exists).map((x) => x.key).join(', ')}`)
+  if (list && !t) {
+    const odinList = odinKeys()
+    throw new RavenToolError(`no launch target "${target}". On thor: ${list.filter((x) => x.exists).map((x) => x.key).join(', ')}${odinList.length ? `. On odin: ${odinList.join(', ')}` : ''}`)
+  }
   if (!list && !TARGET_RE.test(key)) throw new RavenToolError('target must be a launch-target key')
   if (t && !t.exists) throw new RavenToolError(`the folder for "${key}" does not exist on thor`)
-  return { key, label: t?.label || key }
+  return { key, label: t?.label || key, host: 'thor', ...(t ? { info: t } : {}) }
+}
+
+/** A launch target by key (odin's or thor's), checked as session_start checks it. Answers its label and host. */
+export async function checkTarget(target: string): Promise<{ key: string; label: string; host: TermHost }> {
+  const { key, label, host } = await findTarget(target)
+  return { key, label, host }
 }
 
 /**
- * A job: a new Claude session on thor in a launch target, the prompt typed once its prompt shows, watched by Raven
+ * A job: a new Claude session in a launch target (on thor, or on odin for an odin target), the prompt typed once its prompt shows, watched by Raven
  * (every answer wakes Raven, followUp says what to do with it). session_start's non-main path, and what a feature
  * hands work to (a feature agent's work order). Throws a RavenToolError with plain words.
  */
@@ -502,9 +531,9 @@ export async function startJob(o: { target: string; prompt: string; label?: stri
   const title = o.label ? oneLine(o.label).slice(0, 60) : undefined
   const sessionId = randomUUID()
   noteRavenStarted(sessionId, io.now())
-  const pane = await newPane({ mode: 'new', host: 'thor', target: t.key, newId: sessionId, label, cols: 120, rows: 40, ...(o.launch ?? {}) })
+  const pane = await newPane({ mode: 'new', host: t.host, target: t.key, newId: sessionId, label, cols: 120, rows: 40, ...(o.launch ?? {}) })
   await startWatch({ pane, label, sessionId, followUp: o.followUp, fresh: true, title, job: true })
-  await promptOrThrow(pane, label)
+  await promptOrThrow(pane, label, t.host)
   noteRavenTouched(sessionId)
   await typeInto(pane, label, text)
   return { pane, label, sessionId }
@@ -937,8 +966,13 @@ export function registerSessionTools(server: McpServer, ctx: RavenToolCtx): void
     }
   }))
 
+  const odinNow = odinKeys()
   server.registerTool('session_start', {
-    description: 'Start a new Claude session on thor in a launch target and type the prompt into it once its prompt shows (up to 45 s). '
+    description: 'Start a new Claude session in a launch target and type the prompt into it once its prompt shows (up to 45 s). '
+      + (odinNow.length
+        ? `A target runs on odin or on thor. Odin targets: ${odinNow.join(', ')}. Start new sessions on odin (odin-<the thor key>): thor is slow. `
+          + 'Use a thor target only for work odin cannot do (thor\'s own apps, or a main terminal). '
+        : 'It runs on thor. ')
       + 'Never a duplicate: when an existing session fits (he names one, or says the existing session), session_send it if it runs, '
       + 'or session_recover it if it is closed (sessions_closed lists those). '
       + 'main: true makes it that target\'s main terminal (if one is open, the prompt goes there instead). Everything it writes comes to you '
@@ -958,16 +992,14 @@ export function registerSessionTools(server: McpServer, ctx: RavenToolCtx): void
     needBrendon(ctx, 'Starting a session')
     const text = checkText(a.prompt)
     const launch = launchPick(a.model, a.effort)
-    const key = a.target.trim().toLowerCase()
-    const list = await targets()
-    const t = list?.find((x) => x.key === key)
-    if (list && !t) throw new RavenToolError(`thor has no launch target "${a.target}". Targets: ${list.filter((x) => x.exists).map((x) => x.key).join(', ')}`)
-    if (!list && !TARGET_RE.test(key)) throw new RavenToolError('target must be a launch-target key')
-    if (t && !t.exists) throw new RavenToolError(`the folder for "${key}" does not exist on thor`)
+    const found = await findTarget(a.target)
+    const { key, host } = found
+    const t = found.info
     const watch = a.watch !== false || Boolean(a.followUp)
     // the job's name on the Watching card: Raven's label only, never the prompt
     const title = a.label ? oneLine(a.label).slice(0, 60) : undefined
     if (a.main) {
+      if (host === 'odin') throw new RavenToolError(`"${key}" is on odin, and the main terminals are thor's. Start it without main.`)
       if (t && !isMainTarget(t)) throw new RavenToolError(`"${key}" is not one of the main terminals`)
       const rec = mainsMap()[key]
       const live = rec ? (await io.listPanes()).find((p) => p.name === rec.pane && !p.dead) : undefined
@@ -988,16 +1020,16 @@ export function registerSessionTools(server: McpServer, ctx: RavenToolCtx): void
       await typeInto(opened.pane, opened.label, text)
       return { pane: opened.pane, label: opened.label, sessionId: opened.sessionId, ...launchShown(launch), watching: watch, open: `/m/ai/term/${opened.pane}` }
     }
-    const label = paneLabel(a.label, t?.label || key)
+    const label = paneLabel(a.label, found.label)
     const sessionId = randomUUID()
     noteRavenStarted(sessionId, io.now())
-    const pane = await newPane({ mode: 'new', host: 'thor', target: key, newId: sessionId, label, cols: 120, rows: 40, ...launch })
+    const pane = await newPane({ mode: 'new', host, target: key, newId: sessionId, label, cols: 120, rows: 40, ...launch })
     ctx.acted()
     if (watch) await startWatch({ pane, label, sessionId, followUp: a.followUp, fresh: true, title, job: true })
-    await promptOrThrow(pane, label)
+    await promptOrThrow(pane, label, host)
     noteRavenTouched(sessionId)
     await typeInto(pane, label, text)
-    return { pane, label, sessionId, ...launchShown(launch), watching: watch, open: `/m/ai/term/${pane}` }
+    return { pane, label, sessionId, ...(host === 'odin' ? { host } : {}), ...launchShown(launch), watching: watch, open: `/m/ai/term/${pane}` }
   }))
 
   server.registerTool('session_send', {
@@ -1040,8 +1072,9 @@ export function registerSessionTools(server: McpServer, ctx: RavenToolCtx): void
       ctx.acted()
       return { session: label, sessionId: o.sessionId, in: viaWords(o), attached: paths.length ? paths : undefined, watching: watch }
     }
-    const paths = a.files?.length ? await attach(a.files) : []
-    const line = withFiles(text, paths)
+    const paneHost: TermHost = r.kind === 'pane' && r.pane.host === 'odin' ? 'odin' : 'thor'
+    const paths = a.files?.length ? await attach(a.files, paneHost) : []
+    const line = withFiles(text, paths, paneHost)
     if (r.kind === 'main') {
       const opened = await openMain(r.target, launch)
       ctx.acted()
@@ -1328,7 +1361,7 @@ export function registerSessionTools(server: McpServer, ctx: RavenToolCtx): void
   }))
 
   server.registerTool('session_stop', {
-    description: 'Stop a session in a pane here: closes the pane, which ends its Claude on thor (the conversation stays resumable). Not for windows on thor. '
+    description: 'Stop a session in a pane here: closes the pane, which ends its Claude on thor or odin (the conversation stays resumable). Not for windows on thor. '
       + 'A session you started with session_start you close on your own, in any run (a relay too): in the same run its answer reports the job done, '
       + 'stop it. That ends its background shells and monitors first and marks it done on the Desk. '
       + 'One you reopened with session_recover you close on your own the same way once his ask of it is answered, but it is not marked done: it goes back on his closed list. '
@@ -1350,6 +1383,7 @@ export function registerSessionTools(server: McpServer, ctx: RavenToolCtx): void
       if (!c.killed) throw new RavenToolError(`${p.label} (${p.name}) could not be stopped; it may have ended already`)
       ctx.acted()
       if (c.reopened) return { stopped: p.name, label: p.label, markedDone: false, note: 'one of his you reopened: it is back on his closed list, not done. session_done marks it done if its own work is finished.' }
+      if (p.host === 'odin') return { stopped: p.name, label: p.label, host: 'odin', markedDone: false, note: 'it ran on odin, which has no done mark on the Desk' }
       return { stopped: p.name, label: p.label, markedDone: c.markedDone, ...(c.markedDone ? {} : { note: 'thor did not answer, so it is not marked done on the Desk yet' }) }
     }
     // stopped on purpose: no "ended" line for it; it leaves Watching, whichever way it was watched

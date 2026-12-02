@@ -391,6 +391,138 @@ function rig(o: { stored?: string | null } = {}) {
   check('watch: words', lw.sunriseWhen({ date: '2026-12-05', start: '11:45', end: '12:15' }) === 'Sat Dec 5, 11:45 AM to 12:15 PM ET', lw.sunriseWhen({ date: '2026-12-05', start: '11:45', end: '12:15' }))
 }
 
+// ------------------------------------------------------------ Cync sign-in ---
+
+{
+  const cr = await import('../src/lib/cyncReauth.ts')
+  type Call = { method: string; path: string; body?: any }
+  const fake = (o: { flowsBefore?: boolean; flowAfter?: boolean; creds?: any; code?: string | null; final?: any; secret?: any } = {}) => {
+    const calls: Call[] = []
+    let reloaded = false
+    const codeAsks: number[] = []
+    const deps = {
+      ha: async (method: string, path: string, body?: unknown) => {
+        calls.push({ method, path, body })
+        if (path.startsWith('/api/config/config_entries/entry?')) return { status: 200, text: JSON.stringify([{ entry_id: 'e1', state: 'setup_error' }]) }
+        if (path.endsWith('/reload')) { reloaded = true; return { status: 200, text: '{"require_restart":false}' } }
+        if (method === 'DELETE') return { status: 200, text: '{}' }
+        if (path === '/api/config/config_entries/flow/new' && (body as any)?.password) return { status: 200, text: JSON.stringify(o.creds ?? { type: 'form', step_id: 'two_factor', errors: {} }) }
+        if (path === '/api/config/config_entries/flow/new' && (body as any)?.two_factor_code) return { status: 200, text: JSON.stringify(o.final ?? { type: 'abort', reason: 'reauth_successful' }) }
+        return { status: 404, text: '' }
+      },
+      flows: async () => [
+        ...(o.flowsBefore !== false && !reloaded ? [{ flow_id: 'old', handler: 'cync', context: { source: 'reauth' } }] : []),
+        ...(reloaded && o.flowAfter !== false ? [{ flow_id: 'new', handler: 'cync', context: { source: 'reauth' } }] : []),
+        { flow_id: 'bt', handler: 'bluetooth', context: { source: 'integration_discovery' } },
+      ],
+      secret: () => (o.secret === undefined ? { email: 'someone@example.com', password: 'pw' } : o.secret),
+      mailCode: async (since: number) => { codeAsks.push(since); return o.code === undefined ? '123456' : o.code },
+      now: () => Date.parse('2026-11-30T15:00:00Z'),
+      pause: async () => {},
+    }
+    return { deps, calls, codeAsks }
+  }
+
+  let f = fake()
+  let r = await cr.cyncReauth(f.deps)
+  const posts = f.calls.filter((c) => c.method === 'POST').map((c) => c.path)
+  check('cync: the old flow goes, the entry reloads, password then the mailed code: signed in', isDeepStrictEqual(r, { ok: true })
+    && f.calls.some((c) => c.method === 'DELETE' && c.path.endsWith('/flow/old'))
+    && isDeepStrictEqual(posts, ['/api/config/config_entries/entry/e1/reload', '/api/config/config_entries/flow/new', '/api/config/config_entries/flow/new'])
+    && f.calls[f.calls.length - 2].body.password === 'pw' && f.calls[f.calls.length - 1].body.two_factor_code === '123456'
+    && isDeepStrictEqual(f.codeAsks, [Date.parse('2026-11-30T15:00:00Z') / 1000]), { r, calls: f.calls })
+  f = fake({ flowAfter: false })
+  check('cync: the entry loads after a reload: no sign-in needed (null)', await cr.cyncReauth(f.deps) === null && !f.calls.some((c) => c.body?.password))
+  f = fake({ creds: { type: 'form', step_id: 'reauth_confirm', errors: { base: 'invalid_auth' } } })
+  r = await cr.cyncReauth(f.deps)
+  check('cync: a wrong password fails and says so', r?.ok === false && /reauth_confirm/.test((r as any).reason) && /invalid_auth/.test((r as any).reason) && f.codeAsks.length === 0, r)
+  f = fake({ code: null })
+  r = await cr.cyncReauth(f.deps)
+  check('cync: no code in the mail fails', r?.ok === false && /none reached the mailbox/.test((r as any).reason) && !f.calls.some((c) => c.body?.two_factor_code), r)
+  f = fake({ secret: null })
+  r = await cr.cyncReauth(f.deps)
+  check('cync: no stored password fails before touching HA', r?.ok === false && /no Cync password is stored/.test((r as any).reason) && f.calls.length === 0, r)
+  f = fake({ creds: { type: 'abort', reason: 'reauth_successful' } })
+  check('cync: no code asked for: signed in on the password', isDeepStrictEqual(await cr.cyncReauth(f.deps), { ok: true }) && f.codeAsks.length === 0)
+
+  // the watch: every light down 2 minutes signs Cync in first; the inbox hears only of a failure
+  const lw = await import('../src/lib/lightWatch.ts')
+  const run = async (results: (null | { ok: true } | { ok: false; reason: string })[]) => {
+    const rows = [mkRow('light.office_lamp', 'Office lamp'), mkRow('light.dresser', 'Bedroom')]
+    const env = { t: ny('2026-12-01', '06:00'), posts: [] as any[], resolved: [] as string[], tries: 0 }
+    const w = lw.createLightWatch({
+      rows: async () => rows.map((r) => ({ ...r })),
+      sunrises: async () => [],
+      outcome: async () => null,
+      cyncProblem: async () => 'setup_error: User token invalid',
+      reauth: async () => { const res = results[Math.min(env.tries, results.length - 1)]; env.tries += 1; return res },
+      post: async (p) => { env.posts.push(p) },
+      resolve: (tag) => { env.resolved.push(tag) },
+      load: () => null,
+      save: () => {},
+      now: () => env.t,
+    })
+    const at = async (hm: string) => { env.t = ny('2026-12-01', hm); await w.tick() }
+    return { rows, env, at }
+  }
+  {
+    const { rows, env, at } = await run([{ ok: true }])
+    await at('06:00')
+    for (const r of rows) r.unavailable = true
+    await at('06:07')
+    await at('06:08')
+    check('watch+cync: not before 2 minutes', env.tries === 0, env)
+    await at('06:09')
+    check('watch+cync: every light down 2 minutes signs Cync in', env.tries === 1 && env.posts.length === 0, env)
+    await at('06:12')
+    await at('06:15')
+    check('watch+cync: signed in, nothing in the inbox while the bulbs come back', env.posts.length === 0 && env.tries === 1, env.posts)
+    for (const r of rows) r.unavailable = false
+    await at('06:16')
+    check('watch+cync: back, still nothing posted', env.posts.length === 0, env.posts)
+  }
+  {
+    const { rows, env, at } = await run([{ ok: true }])
+    await at('06:00')
+    for (const r of rows) r.unavailable = true
+    await at('06:07')
+    await at('06:09')
+    await at('06:18')
+    check('watch+cync: signed in but the bulbs stay down: held 10 minutes', env.posts.length === 0, env.posts)
+    await at('06:20')
+    check('watch+cync: then the inbox hears, power and Wi-Fi', env.posts.length === 1 && /still unavailable/.test(env.posts[0].body), env.posts)
+  }
+  {
+    const { rows, env, at } = await run([{ ok: false, reason: 'Cync did not take the sign-in: form at reauth_confirm (invalid_auth)' }])
+    await at('06:00')
+    for (const r of rows) r.unavailable = true
+    await at('06:07')
+    await at('06:09')
+    await at('06:11')
+    check('watch+cync: a failed sign-in waits for the 5-minute mark', env.posts.length === 0, env.posts)
+    await at('06:12')
+    check('watch+cync: a failed sign-in is posted with why and the by-hand script', env.posts.length === 1 && env.posts[0].title === 'Cync sign-in failed: every light is unavailable'
+      && /invalid_auth/.test(env.posts[0].body) && env.posts[0].body.includes('Cync-Reauth.ps1'), env.posts)
+    await at('06:30')
+    check('watch+cync: no second try inside 30 minutes', env.tries === 1, env.tries)
+    await at('06:39')
+    await at('07:09')
+    await at('07:39')
+    check('watch+cync: 3 tries an outage at most, 30 minutes apart', env.tries === 3 && env.posts.length === 1, { tries: env.tries, posts: env.posts.length })
+  }
+  {
+    const { rows, env, at } = await run([null])
+    await at('06:00')
+    for (const r of rows) r.unavailable = true
+    await at('06:07')
+    await at('06:09')
+    await at('06:12')
+    await at('06:45')
+    check('watch+cync: Cync signed in fine: one try, the warning says the bulbs are off the network', env.tries === 1 && env.posts.length === 1
+      && /off the network/.test(env.posts[0].body), env)
+  }
+}
+
 // ------------------------------------------------------------ the routes ---
 
 type St = { entity_id: string; state: string; attributes: Record<string, unknown>; last_updated: string; last_changed: string }

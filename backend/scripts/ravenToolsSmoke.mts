@@ -405,7 +405,8 @@ const fakeIo = {
   createPane: async (o: Record<string, unknown>) => {
     created.push(o)
     const name = `vk-${String(++paneSeq).padStart(10, '0')}`
-    pane(name, String(o.label), String(o.target), String(o.newId))
+    const p = pane(name, String(o.label), String(o.target), String(o.newId))
+    if (o.host === 'odin') p.host = 'odin'
     screensBy.set(name, ['', '', IDLE])
     return name
   },
@@ -438,6 +439,10 @@ const fakeIo = {
     { key: 'garage', label: 'Garage', exists: true, phone: true, project: true },
     { key: 'scratch', label: 'Scratch', exists: true, phone: false, project: false },
   ] : null),
+  odinTargets: () => [
+    { key: 'odin-work', label: 'Work (odin)', dir: '/fake/work' },
+    { key: 'odin-valkyrie', label: 'Valkyrie (odin)', dir: '/fake/valkyrie' },
+  ],
   boardSessions: async () => (boardUp ? board : null),
   uploadToThor: async (name: string, data: Buffer) => {
     if (uploadFails) throw new Error('only pictures and videos can be sent to thor')
@@ -457,7 +462,7 @@ ioMod.setRavenToolsIo(fakeIo)
 
 {
   const listed = (await (await client({ fromBrendon: true })).listTools()).tools.map((t) => t.name)
-  const want = ['agents', 'agent_channel', 'agent_ask', 'agents_pause', 'agent_check', 'proposals', 'main_terminals', 'sessions', 'session_start',
+  const want = ['agents', 'agent_channel', 'agent_ask', 'agents_pause', 'agent_check', 'proposals', 'proposal', 'main_terminals', 'sessions', 'session_start',
     'session_send', 'session_read', 'session_screen', 'session_keys', 'session_watch', 'session_tend', 'thor_screen', 'thor_windows', 'thor_button', 'thor_click', 'thor_press', 'session_stop', 'session_keep', 'session_done', 'sessions_closed', 'session_recover', 'media_search', 'media_requests', 'media_request', 'vault_search', 'vault_read',
     'vault_recent', 'vault_list', 'vault_note', 'thor_files', 'thor_file_read', 'thor_files_search', 'tasks', 'task_add', 'task_done', 'projects',
     'project_get', 'tickets', 'inbox', 'calendar', 'calendar_add', 'brief', 'thread_search', 'thread_read',
@@ -533,7 +538,7 @@ agents.syncRoster()
   check('agent_check: a check event', !r.isError && store.openEvents('north-triage').some((e) => e.kind === 'check'), r)
   const p = store.addProposal({ agentId: 'east-triage', channelId: 'east-triage', kind: 'mail_reply', title: 'Reply to the front desk', payload: {} })
   r = await call('proposals')
-  check('proposals: pending listed with the agent name', Array.isArray(r.json) && r.json.some((x: { id: number; agent: string }) => x.id === p.id && x.agent === 'East Triage'), r.json)
+  check('proposals: pending listed with the agent name', Array.isArray(r.json) && r.json.some((x: { id: number; agent: string }) => x.id === p.id && x.agent === 'East Triage (@east-triage)'), r.json)
   r = await call('agents')
   show('agents', r.json)
   check('agents: pending count', r.json.agents.find((a: { id: string }) => a.id === 'east-triage')?.pendingProposals === 1, r.json)
@@ -1274,6 +1279,33 @@ agents.syncRoster()
     && workMain.model === 'claude-haiku-5-5' && workMain.effort === 'max' && r.json.model === 'claude-haiku-5-5', { r, workMain })
   r = await call('session_stop', { session: 'work' })
   check('session_stop: the work main closed again', !r.isError, r)
+
+  // odin targets: a new session on odin, never a main, its own stop
+  {
+    const c1 = created.length
+    r = await call('session_start', { target: 'odin-work', prompt: 'Odin job', label: 'Odin job', effort: 'high' })
+    const o = created[created.length - 1] as { host?: string; target?: string; effort?: string; label?: string }
+    check('session_start: an odin target opens the pane on odin', !r.isError && created.length === c1 + 1 && o.host === 'odin' && o.target === 'odin-work'
+      && o.effort === 'high' && r.json.host === 'odin' && typed[typed.length - 1].pane === r.json.pane, { r, o })
+    const odinPane = r.json.pane as string
+    r = await call('session_start', { target: 'Odin-Valkyrie', prompt: 'x', main: true })
+    check('session_start: an odin target is never a main', r.isError && /main terminals are thor's/.test(r.text) && created.length === c1 + 1, r)
+    r = await call('session_start', { target: 'nope', prompt: 'x' })
+    check('session_start: an unknown target lists odin\'s too', r.isError && /On odin: odin-work, odin-valkyrie/.test(r.text), r)
+    r = await call('session_start', { target: 'work', prompt: 'thor still', watch: false })
+    check('session_start: a thor key still opens on thor', !r.isError && (created[created.length - 1] as { host?: string }).host === 'thor' && r.json.host === undefined, r)
+    await call('session_stop', { session: r.json.pane })
+    r = await call('session_send', { session: odinPane, text: 'see this', files: ['f1'], watch: false })
+    check('session_send: a file for an odin pane is its path here, not copied to thor', !r.isError && r.json.attached?.[0] === '/fake/f1.jpg'
+      && /attached, on odin: \/fake\/f1.jpg/.test(typed[typed.length - 1].text), { r, last: typed[typed.length - 1] })
+    const stops0 = thorStops.length
+    const done0 = doneMarks.length
+    r = await call('session_stop', { session: odinPane })
+    check('session_stop: an odin job closes here, nothing asked of thor', !r.isError && r.json.host === 'odin' && killed.includes(odinPane)
+      && thorStops.length === stops0 && doneMarks.length === done0, { r, thorStops: thorStops.slice(stops0) })
+    const tools = (await (await client({ fromBrendon: true })).listTools()).tools
+    check('session_start: the description names the odin targets', /Odin targets: odin-work, odin-valkyrie/.test(tools.find((t) => t.name === 'session_start')?.description ?? ''))
+  }
   {
     const tools = (await (await client({ fromBrendon: true })).listTools()).tools
     const start = tools.find((t) => t.name === 'session_start')

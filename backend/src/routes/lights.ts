@@ -1,11 +1,14 @@
 import { Router } from 'express'
 import jwt from 'jsonwebtoken'
+import { execFile } from 'node:child_process'
 import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
 import type Database from 'better-sqlite3'
 import { openDb } from '../lib/db.js'
 import { createLightFollow } from '../lib/lightFollow.js'
 import { createLightWatch, type WatchSunrise } from '../lib/lightWatch.js'
+import { cyncReauth, type CyncFlow, type CyncSecret } from '../lib/cyncReauth.js'
 import { apiBrightness, haBrightnessFor, pctFromApi, pctFromHa } from '../lib/lightScale.js'
 import {
   buildSleep, defaultSunrise, mergeSchedule, nextDate, nextSleep, nyDateOf, ScheduleError, scheduleOf, sleepFactsOf, sunFacts, SLEEP_ID,
@@ -1063,6 +1066,59 @@ async function ensureStanding(): Promise<string[]> {
   return failed
 }
 
+// Signing Cync in again on its own (lib/cyncReauth.ts): the stored password, and the code Cync mails, read by
+// scripts/cyncCode.py from the mailbox. CYNC_AUTH_FILE and CYNC_CODE_SCRIPT point elsewhere in a test.
+const CYNC_AUTH_FILE = process.env.CYNC_AUTH_FILE || '/home/brendon/.config/valkyrie/cync-auth.json'
+const CYNC_CODE_SCRIPT = process.env.CYNC_CODE_SCRIPT || fileURLToPath(new URL('../../scripts/cyncCode.py', import.meta.url))
+
+function cyncSecret(): CyncSecret | null {
+  try {
+    const v = JSON.parse(readFileSync(CYNC_AUTH_FILE, 'utf8')) as Partial<CyncSecret>
+    return typeof v.email === 'string' && typeof v.password === 'string' ? { email: v.email, password: v.password } : null
+  } catch {
+    return null
+  }
+}
+
+/** HA's open config flows; its REST API has no list of them, so over the websocket */
+function haFlows(): Promise<CyncFlow[]> {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(`${getConfig().ha_url.replace(/^http/, 'ws')}/api/websocket`)
+    const timer = setTimeout(() => { ws.close(); reject(new Error('HA websocket timed out')) }, HA_TIMEOUT_MS)
+    const done = (f: () => void) => { clearTimeout(timer); ws.close(); f() }
+    ws.onerror = () => done(() => reject(new Error('HA websocket failed')))
+    ws.onmessage = (m) => {
+      const d = JSON.parse(String(m.data)) as { type?: string; id?: number; success?: boolean; result?: CyncFlow[] }
+      if (d.type === 'auth_required') ws.send(JSON.stringify({ type: 'auth', access_token: makeToken() }))
+      else if (d.type === 'auth_ok') ws.send(JSON.stringify({ id: 1, type: 'config_entries/flow/progress' }))
+      else if (d.type === 'auth_invalid') done(() => reject(new Error('HA refused the token')))
+      else if (d.id === 1) done(() => (d.success === false ? reject(new Error('HA would not list its flows')) : resolve(d.result ?? [])))
+    }
+  })
+}
+
+/** The code Cync mailed after since (unix seconds), waiting up to 4 minutes; null when none came. */
+function cyncMailCode(since: number): Promise<string | null> {
+  return new Promise((resolve) => {
+    execFile('python3', [CYNC_CODE_SCRIPT, '--since', String(since), '--wait', '240'], { timeout: 270_000 }, (err, stdout, stderr) => {
+      const code = String(stdout ?? '').trim()
+      if (/^\d{6}$/.test(code)) return resolve(code)
+      slog('no Cync code from the mail', (stderr || (err as Error | null)?.message || '').toString().trim().slice(0, 200))
+      resolve(null)
+    })
+  })
+}
+
+/** Sign Cync in again now (the watch calls it; exported for a live probe) */
+export const signCyncIn = () => cyncReauth({
+  ha: (method, path, body) => haFetch(method, path, body, 30_000),
+  flows: haFlows,
+  secret: cyncSecret,
+  mailCode: cyncMailCode,
+  now: () => Date.now(),
+  pause: async (ms) => { await pause(ms) },
+})
+
 const WARNED_KEY = 'lights:warned'
 let watch: ReturnType<typeof createLightWatch> | null = null
 
@@ -1098,6 +1154,7 @@ export function startLightSchedule(): void {
     sunrises: () => todaysSunrises(),
     outcome: (s) => sunriseOutcome(s.automation, s.meta),
     cyncProblem,
+    reauth: signCyncIn,
     post: async (p) => {
       const { postInbox } = await import('../lib/inboxStore.js')
       await postInbox({ source: 'lights', ...p })

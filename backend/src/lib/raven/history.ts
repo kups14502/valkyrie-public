@@ -1,12 +1,14 @@
-import { AgentError, findMessages, getMessage, listMessages, messagesBetween, type Message } from '../agentsStore.js'
+import { AgentError, findMessages, getMessage, listMessages, messagesBetween, type Message, type Proposal } from '../agentsStore.js'
 import { liveTag } from './notices.js'
+import { messageProposalIds, proposalBlock, proposalsOf } from './proposalRead.js'
 import { RAVEN_CHANNEL, RAVEN_ID } from './types.js'
 import { et } from './tools/util.js'
 
 // Raven's own thread, all of it: search every message in #raven and read any of
 // them in full. A run's prompt carries only the last 40 messages, each cut at
 // 700 characters; these reach the rest. Used by thread_search and thread_read
-// (tools/thread.ts).
+// (tools/thread.ts). A message that carries a proposal reads with its whole card (the draft, every
+// change, his decision and reason: proposalRead.ts), and a search reaches the card's text too.
 
 export const SEARCH_MAX = 50
 const MAX_TERMS = 8
@@ -59,11 +61,17 @@ function around(text: string, terms: string[]): string {
   return `${start > 0 ? '…' : ''}${flat(text.slice(start, end))}${end < text.length ? '…' : ''}`
 }
 
-/** Where the terms are when the text itself does not have them: a file's name, then a session line kept under it. */
+/** Where the terms are when the text itself does not have them: a file's name, a proposal's card, then a session line kept under it. */
 function snippetOf(m: Message, terms: string[]): string {
   const inText = around(m.text, terms)
   if (inText) return inText
   for (const f of m.meta.files ?? []) if (terms.some((t) => f.name.toLowerCase().includes(t))) return `[file: ${f.name}]`
+  const props = proposalsOf([m])
+  for (const id of messageProposalIds(m)) {
+    const p = props.get(id)
+    const hit = p ? around(proposalBlock(p), terms) : ''
+    if (hit) return `[proposal #${id}] ${hit}`
+  }
   for (const s of m.meta.sessions ?? []) {
     for (const l of s.lines) {
       const hit = around(l.text, terms)
@@ -73,7 +81,11 @@ function snippetOf(m: Message, terms: string[]): string {
   return flat(m.text).slice(0, 200)
 }
 
-export type ThreadHit = { id: number; createdAt: string; at: string; author: string; snippet: string; length: number; replyTo?: number; words?: number }
+export type ThreadHit = {
+  id: number; createdAt: string; at: string; author: string; snippet: string; length: number; replyTo?: number; words?: number
+  /** the proposals this message carries: proposal or thread_read reads each in full */
+  proposals?: number[]
+}
 
 /**
  * Every message in the thread with all the words of q, newest first. When none has all of them (a word misspelled,
@@ -85,7 +97,7 @@ export function searchThread(q: string, opts: { limit?: number; before?: number;
   const terms = queryTerms(q)
   if (!terms.length) throw new AgentError(400, 'search for at least one word')
   const limit = Math.min(SEARCH_MAX, Math.max(1, opts.limit ?? 20))
-  const base = { author: opts.from, before: opts.before, sessions: opts.sessions }
+  const base = { author: opts.from, before: opts.before, sessions: opts.sessions, proposals: true }
   let mode: 'all' | 'any' = 'all'
   let found = findMessages(RAVEN_CHANNEL, terms, base)
   if (!found.length && terms.length > 1) {
@@ -98,6 +110,8 @@ export function searchThread(q: string, opts: { limit?: number; before?: number;
     const hit: ThreadHit = { id, createdAt: m.createdAt, at: et(m.createdAt), author: threadAuthor(m), snippet: snippetOf(m, terms), length: m.text.length }
     if (m.meta.replyTo) hit.replyTo = m.meta.replyTo
     if (mode === 'any') hit.words = score
+    const props = messageProposalIds(m)
+    if (props.length) hit.proposals = props
     return [hit]
   })
   return { terms, mode, total: found.length, hits, more: found.length > limit || undefined }
@@ -116,14 +130,20 @@ function textPart(m: Message, start: number): string {
   return `${m.text.slice(start, end)}\n[characters ${num(start + 1)} to ${num(end)} of ${num(len)}: ${note}]`
 }
 
-/** One message in full (a long one in parts from start), as thread_read shows it. */
-function render(m: Message, sessions: boolean, start = 0): string {
+/** One message in full (a long one in parts from start), as thread_read shows it, with the whole card of each proposal it carries. */
+function render(m: Message, sessions: boolean, start = 0, props: Map<number, Proposal> = new Map()): string {
   const head = [`#${m.id}`, et(m.createdAt), threadAuthor(m)]
   if (m.meta.replyTo) head.push(`reply to #${m.meta.replyTo}`)
   if (m.meta.error) head.push('failed')
   const out = [head.join(' · ') + liveTag(m, et)]
   if (m.meta.files?.length) out.push(`[files: ${m.meta.files.map((f) => `${f.name} (id ${f.id})`).join(', ')}]`)
   out.push(textPart(m, start))
+  if (!start) {
+    for (const id of messageProposalIds(m)) {
+      const p = props.get(id)
+      out.push(p ? proposalBlock(p) : `[proposal #${id}: no longer in Valkyrie]`)
+    }
+  }
   if (sessions) {
     for (const s of m.meta.sessions ?? []) {
       out.push(`[what session ${s.title || s.label} wrote, read in this run${s.more ? `, ${s.more} older lines left out` : ''}]`)
@@ -158,11 +178,12 @@ export function readThread(opts: { id?: number; start?: number; around?: number;
     throw new AgentError(400, 'give id, around, or from and to')
   }
   const out: string[] = []
+  const props = proposalsOf(msgs)
   let size = 0
   for (let i = 0; i < msgs.length; i++) {
     const m = msgs[i]
     if (i === READ_MAX_MSGS) { out.push(`[more: call again with from ${m.id}]`); break }
-    const block = render(m, opts.sessions === true, opts.id !== undefined ? Math.max(0, opts.start ?? 0) : 0)
+    const block = render(m, opts.sessions === true, opts.id !== undefined ? Math.max(0, opts.start ?? 0) : 0, props)
     if (out.length && size + block.length > READ_MAX_CHARS) { out.push(`[stopped at 60 KB: call again with from ${m.id}]`); break }
     out.push(block)
     size += block.length

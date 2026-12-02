@@ -16,7 +16,8 @@ export function registerThreadTools(server: McpServer, _ctx: RavenToolCtx): void
       + 'Case-insensitive words; every word must be in a message, and "quoted words" stay one phrase. When no message has them all '
       + '(a typo, a quote he remembers a little wrong), the answer is mode any: messages with some of the words, the most words first. '
       + `Newest first, up to ${SEARCH_MAX} hits, each with its number (#), time, author and a snippet; thread_read reads one in full. `
-      + 'from narrows it to his messages (brendon) or yours (raven); sessions also searches the session lines kept under your replies.',
+      + 'from narrows it to his messages (brendon) or yours (raven); sessions also searches the session lines kept under your replies. '
+      + 'It searches the proposal cards too (a draft\'s body, its people and subject, a ticket note, his decline reason): proposals names those a hit carries.',
     inputSchema: {
       query: z.string().min(2).max(400),
       from: z.enum(['brendon', 'raven']).optional(),
@@ -34,7 +35,8 @@ export function registerThreadTools(server: McpServer, _ctx: RavenToolCtx): void
     description: 'Read messages of your thread in full, by number (the # in your thread and in thread_search): id for one, '
       + 'around for one with the messages before and after it (context each side, default 3), or from and to for a range, oldest first '
       + '(up to 50 a call, 60 KB). A message longer than 60 KB (a long paste) comes in parts: id with start, as its note says. '
-      + 'sessions adds the session lines kept under your replies.',
+      + 'sessions adds the session lines kept under your replies. A message that carries a proposal reads with its whole card under it: '
+      + 'the mail or change in full, where it stands, and his decline reason.',
     inputSchema: {
       id: id.optional(),
       start: z.number().int().min(0).optional().describe('with id: the character to read on from in a long message'),

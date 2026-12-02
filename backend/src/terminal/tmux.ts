@@ -271,7 +271,11 @@ export function odinCommand(o: Pick<CreateOpts, 'mode' | 'target' | 'resumeId' |
     program = [loginShell(), '-l']
   } else {
     if (!odinClaudeReady()) throw Object.assign(new Error(`claude is not installed at ${ODIN_CLAUDE}`), { status: 503 })
-    program = [ODIN_CLAUDE]
+    // Auto mode whatever the folder's settings say: the work folder is a synced
+    // SharePoint library, whose shared settings.json asks for bypassPermissions
+    // (thor's mode). Odin does not take that, so the pane opened in manual
+    // mode and a Raven prompt stopped at the first permission ask.
+    program = [ODIN_CLAUDE, '--permission-mode', 'auto']
     if (o.newId && UUID_RE.test(o.newId)) program.push('--session-id', o.newId)
     if (flags.model) program.push('--model', flags.model)
     if (flags.effort) program.push('--effort', flags.effort)

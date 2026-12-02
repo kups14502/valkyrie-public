@@ -282,17 +282,17 @@ ok('a shell: /bin/sh -c <fixed script> valkyrie-odin <dir> <login shell> -l, the
 
 fs.writeFileSync(CLAUDE, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
 const neu = X.odinCommand({ mode: 'new', target: 'good', newId: UUID })
-assert.deepEqual(neu.argv.slice(4), [good, CLAUDE, '--session-id', UUID])
-assert.deepEqual(X.odinCommand({ mode: 'new', target: 'good', newId: 'not-a-uuid; rm -rf /' }).argv.slice(4), [good, CLAUDE])
-assert.deepEqual(X.odinCommand({ mode: 'new', target: 'good' }).argv.slice(4), [good, CLAUDE])
+assert.deepEqual(neu.argv.slice(4), [good, CLAUDE, '--permission-mode', 'auto', '--session-id', UUID])
+assert.deepEqual(X.odinCommand({ mode: 'new', target: 'good', newId: 'not-a-uuid; rm -rf /' }).argv.slice(4), [good, CLAUDE, '--permission-mode', 'auto'])
+assert.deepEqual(X.odinCommand({ mode: 'new', target: 'good' }).argv.slice(4), [good, CLAUDE, '--permission-mode', 'auto'])
 assert.deepEqual(X.odinCommand({ mode: 'new', target: 'good', newId: UUID, model: 'claude-sonnet-5-5', effort: 'low' }).argv.slice(4),
-  [good, CLAUDE, '--session-id', UUID, '--model', 'claude-sonnet-5-5', '--effort', 'low'])
-assert.deepEqual(X.odinCommand({ mode: 'new', target: 'good', effort: 'max' }).argv.slice(4), [good, CLAUDE, '--effort', 'max'])
+  [good, CLAUDE, '--permission-mode', 'auto', '--session-id', UUID, '--model', 'claude-sonnet-5-5', '--effort', 'low'])
+assert.deepEqual(X.odinCommand({ mode: 'new', target: 'good', effort: 'max' }).argv.slice(4), [good, CLAUDE, '--permission-mode', 'auto', '--effort', 'max'])
 throwsStatus(400, /model id or alias/, () => X.odinCommand({ mode: 'new', target: 'good', model: 'opus; rm -rf /' }))
 throwsStatus(400, /effort must be one of/, () => X.odinCommand({ mode: 'new', target: 'good', effort: 'huge' as never }))
 throwsStatus(400, /when a new session starts/, () => X.odinCommand({ mode: 'shell', target: 'good', model: 'opus' }))
 fs.rmSync(CLAUDE)
-ok('a new session: claude by absolute path, --session-id only for a real uuid, --model and --effort when asked')
+ok('a new session: claude by absolute path in auto mode, --session-id only for a real uuid, --model and --effort when asked')
 
 // ------------------------------------- 4b. thor's line and typeLine's plan ----
 
