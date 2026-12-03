@@ -1350,6 +1350,41 @@ export const setLight = async (update: LightUpdate) => {
   return r.data
 }
 
+/**
+ * Follow the sun, as GET /lights/schedule gives it (the backend's lib/lightSchedule.ts and lightFollow.ts): the one
+ * saved setting Raven's light_schedule also reads and writes, what the sun puts the lights at now, and each light.
+ */
+export type FollowLightState = {
+  entity: string
+  name: string
+  follow: 'following' | 'paused' | 'sunrise' | 'screen sync' | 'off' | 'unavailable' | 'waiting' | 'idle'
+  /** a paused light: since when (ISO) and why ('set by hand', 'changed outside Valkyrie') */
+  pausedAt?: string
+  why?: string
+}
+export type FollowSunState = {
+  on: boolean
+  running: boolean
+  now: { mode: 'day'; kelvin: number } | { mode: 'night'; percent: number; rgb: [number, number, number]; bedtime: string } | null
+  sun: { up: boolean; sunrise: string; sunset: string } | null
+  lights: FollowLightState[]
+}
+type ScheduleBody = { follow?: FollowSunState; ok?: boolean; warning?: string; error?: string; detail?: string }
+const followOf = (data: ScheduleBody | undefined, what: string): FollowSunState => {
+  if (!data?.follow || typeof data.follow.on !== 'boolean') throw new Error(data?.error || data?.detail || `Invalid ${what} response`)
+  return data.follow
+}
+
+export const fetchFollowSun = async () => followOf((await api.get<ScheduleBody>('/lights/schedule')).data, 'light schedule')
+
+/** Follow the sun on or off: the same follow.on light_schedule's followSun sets. */
+export const setFollowSun = async (on: boolean) =>
+  followOf((await api.post<ScheduleBody>('/lights/schedule', { follow: { on } }, { timeout: 90_000 })).data, 'light schedule')
+
+/** Lights paused from following (set by hand) follow the sun again now. */
+export const resumeFollowSun = async (entityIds: string[]) =>
+  followOf((await api.post<ScheduleBody>('/lights/follow/resume', { entity_id: entityIds })).data, 'resume')
+
 export const fetchLauncher = async () => {
   const r = await api.get<LauncherEntry[] | { error?: string; detail?: string }>('/launcher')
   if (!Array.isArray(r.data)) throw new Error((r.data as { detail?: string }).detail || 'Invalid launcher response')

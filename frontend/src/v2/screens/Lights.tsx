@@ -2,15 +2,15 @@ import {
   useEffect, useLayoutEffect, useMemo, useRef, useState,
   type CSSProperties, type KeyboardEvent as RKeyboardEvent, type PointerEvent as RPointerEvent, type ReactNode, type RefObject,
 } from 'react'
-import { useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useShell, type ScreenProps } from '../kit/shell'
-import { Panel, Press, Segmented, cx, toast } from '../kit/ui'
+import { Button, Panel, Press, Segmented, cx, toast } from '../kit/ui'
 import { Icon, type IconName } from '../kit/icons'
 import { ago, useHosts, useLights, useThorRgb, useTick, type LightVM, type RgbVM } from '../kit/data'
 import { usePalette } from '../kit/theme'
 import { useReducedMotion } from '../kit/motion'
 import { WireScene, apartment, apartmentView, parseColor, type CameraPose, type Light, type Model, type RGB } from '../kit/three'
-import { setThorRgb, type LightUpdate } from '../../lib/api'
+import { fetchFollowSun, resumeFollowSun, setFollowSun, setThorRgb, type FollowSunState, type LightUpdate } from '../../lib/api'
 import { useProfile } from '../../lib/deviceMode'
 import { PRESETS, brightnessFromPct, hexToRgb, lightColor, pctFromBrightness, presetSwatchStyle, rgbToHex, useLightsControl } from '../../lib/lights'
 import './lights.css'
@@ -298,7 +298,11 @@ function useBulbs() {
     if (!server) { toast('Lights: still reading Home Assistant'); return }
     mark(ids, 1)
     mutateAsync(u)
-      .then(() => { void qc.invalidateQueries({ queryKey: ['v2', 'lights'] }) })
+      .then(() => {
+        void qc.invalidateQueries({ queryKey: ['v2', 'lights'] })
+        // a percent or a color pauses follow the sun for that light, a plain on ends the pause
+        void qc.invalidateQueries({ queryKey: FOLLOW_KEY })
+      })
       .catch((e: unknown) => { toast(`${failed}: ${why(e)}`) })
       .finally(() => mark(ids, -1))
   }
@@ -630,23 +634,155 @@ export default function Lights({ active }: ScreenProps) {
     </Panel>
   )
 
+  // FOLLOW THE SUN: the switch, what the sun says now, and the lights set by hand with their resume
+  const followPanel = <FollowSunPanel key="follow" active={active} i={5} />
+
   // The columns by layout. The apartment always lives in column c, so a pad turning between
   // its two layouts moves the panels around it and never rebuilds the 3D scene.
-  //   base: master + presets | bulbs | apartment + Thor RGB (the phone stacks them, see lights.css)
+  //   base: master + presets | bulbs + follow the sun | apartment + Thor RGB (the phone stacks them, see lights.css)
   //   desk: the same columns; lights.css stacks master + presets over the bulbs, the apartment beside them
   //   tall: the apartment across the top; master + Thor RGB beside the presets; the bulbs across the bottom
   //   wide: master, apartment, Thor RGB | presets, bulbs
   const col = (id: 'a' | 'b' | 'c' | 'd', kids: ReactNode[]) => <div key={id} className={`lt-col lt-col-${id}`}>{kids}</div>
   const cols = shape === 'wide'
-    ? [col('c', [masterPanel, roomPanel, rgbPanel]), col('b', [presetsPanel, bulbsPanel])]
+    ? [col('c', [masterPanel, roomPanel, rgbPanel, followPanel]), col('b', [presetsPanel, bulbsPanel])]
     : shape === 'tall'
-      ? [col('c', [roomPanel]), col('a', [masterPanel, rgbPanel]), col('d', [presetsPanel]), col('b', [bulbsPanel])]
-      : [col('a', [masterPanel, presetsPanel]), col('b', [bulbsPanel]), col('c', [roomPanel, rgbPanel])]
+      ? [col('c', [roomPanel]), col('a', [masterPanel, rgbPanel, followPanel]), col('d', [presetsPanel]), col('b', [bulbsPanel])]
+      // follow the sun under the bulbs (the desk's room column is the page's height, it has no room for it)
+      : [col('a', [masterPanel, presetsPanel]), col('b', [bulbsPanel, followPanel]), col('c', [roomPanel, rgbPanel])]
 
   return (
     <div ref={layoutRef} className="lt-layout vl-screen" data-shape={big ? shape : undefined} data-tall={tall || undefined}>
       {cols}
     </div>
+  )
+}
+
+// ---------- follow the sun ----------
+//
+// The switch writes the schedule's follow.on, the one saved setting Raven's light_schedule (followSun) reads and
+// writes too (backend lib/lightSchedule.ts). A light set by hand (a percent or a color from here or Raven, or a
+// change in the Cync app) is left alone until it is next switched on (lib/lightFollow.ts); Resume hands it back
+// to the sun now.
+
+const FOLLOW_KEY = ['v2', 'followSun'] as const
+type FollowPick = 'on' | 'off'
+const FOLLOW_OPTS: { value: FollowPick; label: string; icon?: IconName }[] = [
+  { value: 'on', label: 'On', icon: 'warm' },
+  { value: 'off', label: 'Off' },
+]
+const FOLLOW_WORD: Record<FollowSunState['lights'][number]['follow'], string> = {
+  following: 'following', paused: 'paused', sunrise: 'in a sunrise', 'screen sync': 'in screen sync', off: 'off',
+  unavailable: 'unavailable', waiting: 'waiting', idle: 'idle',
+}
+
+/** a time the way the bulbs list says it: the clock today, the weekday and clock before */
+function whenWords(iso: string, now: number): string {
+  const d = new Date(iso)
+  const clock = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+  if (new Date(now).toDateString() === d.toDateString()) return clock
+  return `${d.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' })}, ${clock}`
+}
+
+/** what the sun puts a lit light at now, in words */
+function sunNowWords(f: FollowSunState, on: boolean): string {
+  if (!on) return 'Off · lights stay where they are set'
+  if (!f.running) return 'On · starting up'
+  // just switched on: the sun's place arrives with the answer
+  if (!f.now && !f.on) return 'On'
+  if (!f.now) return 'On · waiting for the sun\'s times from Home Assistant'
+  if (f.now.mode === 'day') return `Day · lights that are on go to ${f.now.kelvin}K white`
+  const bed = new Date(f.now.bedtime).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+  return `Night · ${f.now.percent}% amber, fading to deep red by ${bed}`
+}
+
+function FollowSunPanel({ active, i }: { active: boolean; i: number }) {
+  const qc = useQueryClient()
+  const now = useTick(30_000)
+  const q = useQuery({
+    queryKey: FOLLOW_KEY,
+    queryFn: fetchFollowSun,
+    refetchInterval: () => (active && !document.hidden ? 15_000 : false),
+    refetchOnWindowFocus: true,
+    retry: 1,
+  })
+  const toggle = useMutation({
+    mutationFn: setFollowSun,
+    onSuccess: (f) => qc.setQueryData(FOLLOW_KEY, f),
+    onError: (e: unknown, on) => toast(`Could not turn follow the sun ${on ? 'on' : 'off'}: ${why(e)}`),
+  })
+  const resume = useMutation({
+    mutationFn: resumeFollowSun,
+    onSuccess: (f) => {
+      qc.setQueryData(FOLLOW_KEY, f)
+      // the sun's color goes out within a tick: the bulbs show it on their next read
+      void qc.invalidateQueries({ queryKey: ['v2', 'lights'] })
+    },
+    onError: (e: unknown) => toast(`Could not resume follow the sun: ${why(e)}`),
+  })
+
+  const f = q.data
+  const on = toggle.isPending ? toggle.variables : f?.on
+  const paused = f?.lights.filter((l) => l.follow === 'paused') ?? []
+  const others = f?.lights.filter((l) => l.follow !== 'paused') ?? []
+  // the rest, one line per state: "Following: Table, TV Strip"
+  const groups = [...new Set(others.map((l) => l.follow))].map((k) => ({ k, names: others.filter((l) => l.follow === k).map((l) => l.name) }))
+  const resuming = (id: string) => resume.isPending && (resume.variables ?? []).includes(id)
+
+  const value = !f ? undefined
+    : !on ? <span className="lt-dimval">Off</span>
+      : paused.length ? <span className="lt-fol-val">On<span className="lt-dimval"> · {paused.length} paused</span></span>
+        : <span className="lt-fol-val">On</span>
+
+  return (
+    <Panel className="lt-p-follow" icon="warm" lit={!!on} label="Follow the sun" value={value} i={i}>
+      <div className="lt-fol">
+        <div className="lt-fol-ctl" aria-busy={toggle.isPending || undefined} inert={!f || toggle.isPending}>
+          <Segmented<FollowPick>
+            className={cx('lt-fol-seg', on === undefined && 'lt-seg-none')}
+            options={FOLLOW_OPTS}
+            value={(on === undefined ? '' : on ? 'on' : 'off') as FollowPick}
+            onChange={(v) => { if (f && (v === 'on') !== f.on) toggle.mutate(v === 'on') }}
+          />
+        </div>
+        {f && <div className="lt-fol-now">{sunNowWords(f, !!on)}</div>}
+        {!f && <div className="lt-empty">{q.isError ? `Could not read it: ${why(q.error)}` : 'Reading the schedule'}</div>}
+        {f && on && paused.length > 0 && (
+          <div className="lt-fol-paused">
+            <div className="lt-fol-hd">
+              <span>Paused: set by hand, left alone until switched off and on</span>
+              {paused.length > 1 && (
+                <Button kind="link" icon="refresh" disabled={resume.isPending} onPress={() => resume.mutate(paused.map((l) => l.entity))}>Resume all</Button>
+              )}
+            </div>
+            {paused.map((l) => (
+              <div key={l.entity} className="lt-fol-row">
+                <div className="lt-fol-row-text min-w-0">
+                  <div className="lt-fol-name">{l.name}</div>
+                  <div className="lt-fol-why">{l.why ?? 'set by hand'}{l.pausedAt ? ` · since ${whenWords(l.pausedAt, now)}` : ''}</div>
+                </div>
+                <Button
+                  kind="line"
+                  icon="refresh"
+                  className="lt-fol-resume"
+                  aria-label={`Resume follow the sun on ${l.name}`}
+                  aria-busy={resuming(l.entity) || undefined}
+                  disabled={resume.isPending}
+                  onPress={() => resume.mutate([l.entity])}
+                >
+                  {resuming(l.entity) ? 'Resuming' : 'Resume'}
+                </Button>
+              </div>
+            ))}
+          </div>
+        )}
+        {f && on && groups.length > 0 && (
+          <div className="lt-fol-rest">
+            {groups.map((g) => <div key={g.k}><span className="lt-fol-k">{FOLLOW_WORD[g.k]}:</span> {g.names.join(', ')}</div>)}
+          </div>
+        )}
+      </div>
+    </Panel>
   )
 }
 

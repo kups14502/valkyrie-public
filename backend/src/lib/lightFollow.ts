@@ -220,7 +220,8 @@ export function createLightFollow(d: FollowDeps) {
       const now = d.now()
       for (const id of ids) {
         const s = stateOf(id)
-        s.paused = s.paused ?? { at: now, why: 'set by hand' }
+        // a light that was off starts a pause of its own: one left from before it went off is over
+        s.paused = s.on !== false && s.paused ? s.paused : { at: now, why: 'set by hand' }
         s.sent = null
         // it is on now: a later on with no off between is not a switch on
         s.on = true
@@ -228,6 +229,24 @@ export function createLightFollow(d: FollowDeps) {
         dirty = true
       }
       persist()
+    },
+    /**
+     * Brendon's resume (the app's Lights screen): these lights follow the sun again from the next tick, as if switched
+     * on. Returns the ones that were paused.
+     */
+    resume(ids: string[]): string[] {
+      const was: string[] = []
+      for (const id of ids) {
+        const s = stateOf(id)
+        if (s.paused) was.push(id)
+        s.paused = null
+        s.sent = null
+        if (s.why === 'paused') s.why = ''
+        dirty = true
+      }
+      if (was.length) log('resumed', { entities: was })
+      persist()
+      return was
     },
     /** Each light's follow state, as of the last tick. */
     status(rows: LightRow[]): FollowLight[] {

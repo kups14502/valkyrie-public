@@ -281,6 +281,42 @@ function rig(o: { stored?: string | null } = {}) {
 }
 
 {
+  // resume from the app: a light set by hand follows again on the next tick, without being switched off and on
+  const { R, sent, env, follow } = rig()
+  Object.assign(R('light.office_lamp'), white(60, 3000))
+  Object.assign(R('light.dresser'), white(40, 3000))
+  await follow.tick()
+  follow.manual(['light.office_lamp', 'light.dresser'])
+  Object.assign(R('light.office_lamp'), white(30, 6500))
+  Object.assign(R('light.dresser'), white(30, 6500))
+  env.t += 30 * 60_000
+  const n = sent.length
+  await follow.tick()
+  check('resume: both paused, nothing sent', sent.length === n && follow.status([R('light.office_lamp'), R('light.dresser')]).every((l) => l.follow === 'paused'))
+  const was = follow.resume(['light.office_lamp', 'light.nightsand'])
+  check('resume: it says which were paused', isDeepStrictEqual(was, ['light.office_lamp']), was)
+  check('resume: the light reads following at once, the other stays paused', follow.status([R('light.office_lamp'), R('light.dresser')]).map((l) => l.follow).join() === 'following,paused')
+  await follow.tick()
+  const k = (follow.target(env.t) as { kelvin: number }).kelvin
+  const out = sent.slice(n)
+  check('resume: the next tick sends the sun\'s white to that light only', out.length === 1 && out[0].id === 'light.office_lamp' && out[0].p.color.kelvin === k, out)
+  check('resume: it is saved', !JSON.parse(env.saved!)['light.office_lamp'].paused && !!JSON.parse(env.saved!)['light.dresser'].paused)
+
+  // a pause from before a light went off ends with the off: set by hand as it comes back on, the pause starts then
+  const first = follow.inspect('light.dresser').paused!.at
+  Object.assign(R('light.dresser'), off)
+  await follow.tick()
+  env.t += 10 * 60 * 60_000
+  follow.manual(['light.dresser'])
+  check('manual: a light that was off gets a fresh pause, not the old one', follow.inspect('light.dresser').paused?.at === env.t && env.t !== first, follow.inspect('light.dresser'))
+  // and on a light that is on, a second change by hand keeps the first pause's time
+  const at = env.t
+  env.t += 60_000
+  follow.manual(['light.dresser'])
+  check('manual: a second change by hand keeps the pause', follow.inspect('light.dresser').paused?.at === at)
+}
+
+{
   // a plain on from the app or Raven
   const { R, lit, env, follow } = rig()
   env.sun = { up: false, rise: Date.parse('2026-11-30T12:00:00Z'), set: Date.parse('2026-11-29T21:30:00Z') }
@@ -665,6 +701,36 @@ const req = async (method: string, p: string, body?: unknown) => {
   r = await req('POST', '/lights/turn', { entity_id: 'light.kitche_light', state: 'on', brightness: 200 })
   r = await req('GET', '/lights/schedule')
   check('turn: a brightness by hand pauses that light', r.body?.follow?.lights?.find((l: any) => l.entity === 'light.kitche_light')?.follow === 'paused', r.body?.follow?.lights)
+
+  // the app's resume: that light follows again at once, the sun's color sent now (once the change by hand has landed:
+  // a light with a change on its way waits a tick)
+  for (let i = 0; i < 40; i++) {
+    const rows = (await req('GET', '/lights')).body as any[]
+    if (rows?.find((l) => l.entity_id === 'light.kitche_light')?.pending === false) break
+    await new Promise((res) => setTimeout(res, 250))
+  }
+  lightCalls.length = 0
+  r = await req('POST', '/lights/follow/resume', { entity_id: ['light.kitche_light'] })
+  const kitchen = r.body?.follow?.lights?.find((l: any) => l.entity === 'light.kitche_light')
+  check('resume: the route hands the light back, and says which were paused', r.status === 200 && r.body.ok === true && isDeepStrictEqual(r.body.resumed, ['light.kitche_light'])
+    && kitchen?.follow === 'following' && !kitchen.pausedAt, r.body)
+  // the send goes through the engine's queue (and a tick already under way finishes first)
+  for (let i = 0; i < 60 && !lightCalls.some((c) => c.body.entity_id === 'light.kitche_light'); i++) await new Promise((res) => setTimeout(res, 250))
+  check('resume: the night color goes to that light at once', lightCalls.some((c) => c.body.entity_id === 'light.kitche_light' && Array.isArray(c.body.rgb_color)), lightCalls)
+  r = await req('POST', '/lights/follow/resume', { entity_id: 'light.nope' })
+  check('resume: refuses a light that is not one of the lights', r.status === 400, r)
+  r = await req('POST', '/lights/follow/resume', {})
+  check('resume: refuses no light', r.status === 400, r)
+
+  // the app's switch writes the same follow.on the light_schedule tool does, and both read it back
+  r = await req('POST', '/lights/schedule', { follow: { on: false } })
+  const offView = await req('GET', '/lights/schedule')
+  check('switch: follow off is saved and read back off', r.status === 200 && r.body.follow.on === false && r.body.schedule.follow.on === false
+    && offView.body.follow.on === false && offView.body.follow.now === null, offView.body?.follow)
+  r = await req('POST', '/lights/schedule', { follow: { on: true } })
+  const onView = await req('GET', '/lights/schedule')
+  check('switch: follow on again, the rest of the schedule kept', r.status === 200 && onView.body.follow.on === true && onView.body.follow.now?.mode === 'night'
+    && onView.body.schedule.sleep.on === false && onView.body.schedule.sunrise.weekday === '08:00', onView.body)
 }
 
 appSrv.close()

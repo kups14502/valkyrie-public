@@ -1256,4 +1256,23 @@ router.post('/lights/schedule', async (req, res) => {
   }
 })
 
+// A light set by hand is left alone until it is next switched on (lib/lightFollow.ts); this hands it back to the sun
+// now. body: { entity_id: one light or a list }. Returns the schedule as GET /lights/schedule does.
+router.post('/lights/follow/resume', async (req, res) => {
+  const { entity_id } = req.body ?? {}
+  const entities: unknown[] = Array.isArray(entity_id) ? entity_id : [entity_id]
+  if (!entities.length || entities.some((e) => typeof e !== 'string' || !LIGHTS.includes(e))) {
+    return res.status(400).json({ error: 'invalid entity_id' })
+  }
+  if (!follow) return res.status(503).json({ error: 'follow the sun is not running yet' })
+  const resumed = follow.resume(entities as string[])
+  // the sun's color now, not on the next 10 s tick
+  await follow.tick().catch(() => null)
+  try {
+    res.json({ ok: true, resumed, ...await scheduleView() })
+  } catch (err) {
+    res.json({ ok: true, resumed, warning: `resumed; the schedule could not be read back: ${(err as Error).message}` })
+  }
+})
+
 export default router

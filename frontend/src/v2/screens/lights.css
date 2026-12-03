@@ -733,3 +733,25 @@ html[data-motion='reduced'] .lt-rgb-ctl[data-pending] .vl-seg-cell { animation: 
 .lt-layout[data-tall] .lt-rgb-state { padding-left: 30px; font-size: 15px; line-height: 20px; }
 .lt-layout[data-tall] .lt-rgb-seg { width: 450px; height: 58px; font-size: 16px; }
 .lt-layout[data-tall] .lt-rgb-seg .vl-icon { width: 20px; height: 20px; }
+
+/* ---------- follow the sun (FollowSunPanel) ---------- */
+/* phone: after the bulbs, before Thor RGB (same order as the bulbs, later in the page) */
+.lt-p-follow { order: 3; }
+.lt-fol { display: flex; flex-direction: column; gap: 8px; }
+.lt-fol-val { font-size: 13px; font-weight: 600; color: var(--text); text-shadow: none; }
+.lt-fol-now { font-size: 12px; line-height: 16px; color: var(--dim); }
+.lt-fol-paused { display: flex; flex-direction: column; gap: 4px; padding-top: 6px; border-top: 1px solid var(--line); }
+.lt-fol-hd { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11.5px; line-height: 15px; color: var(--acc2); }
+.lt-fol-row { display: flex; align-items: center; gap: 10px; min-height: 44px; }
+.lt-fol-row-text { flex: 1 1 auto; }
+.lt-fol-name { font-size: 13.5px; font-weight: 500; color: var(--text); }
+.lt-fol-why { font-size: 11px; color: var(--dim); }
+.lt-fol-resume { flex: 0 0 auto; }
+.lt-fol-rest { font-size: 11.5px; line-height: 16px; color: var(--dim); }
+.lt-fol-k { text-transform: capitalize; color: var(--text); }
+.lt-layout[data-shape] .lt-fol-now,
+.lt-layout[data-shape] .lt-fol-rest { font-size: 14px; line-height: 19px; }
+.lt-layout[data-shape] .lt-fol-name { font-size: 16px; }
+.lt-layout[data-shape] .lt-fol-why,
+.lt-layout[data-shape] .lt-fol-hd { font-size: 13px; line-height: 17px; }
+.lt-layout[data-shape] .lt-fol-row { min-height: 48px; }
