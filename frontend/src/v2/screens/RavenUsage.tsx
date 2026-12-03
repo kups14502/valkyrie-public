@@ -9,7 +9,7 @@ import './ravenusage.css'
 // (useUsage every 30 s, useSwitchStatus every 15 s, the same cached queries), so when the switcher moves thor to
 // another account the strip follows, and nothing new is asked of odin or the accounts. A press opens AI > Usage.
 //
-// It sits in the header row between the status and Stop, taking what the row has left after its buttons and the
+// It sits in the header row right after the status (the buttons stay at the row's right end), taking what the row has left after its buttons and the
 // status's first word: with less room it drops the resets, then the bars, down to the account and the two numbers.
 // When even that does not fit (a phone, whose row also carries Needs you), it takes its own line under the row
 // instead, so nothing is cut. A hidden ruler inside it holds every part at its natural width for that choice.

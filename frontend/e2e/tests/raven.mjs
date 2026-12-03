@@ -530,6 +530,8 @@ function usageSnap() {
     inside: r.left >= hr.left - 0.5 && r.right <= hr.right + 0.5,
     below: !!st && r.top >= st.bottom - 1,
     beside: !!st && Math.abs((r.top + r.bottom) / 2 - (st.top + st.bottom) / 2) < 4 && r.left >= st.right - 0.5,
+    // in the row it starts right after the status (the header's 12 px gap), not pushed to the buttons at the right end
+    snug: !!st && r.left - st.right <= 16,
   }
 }
 
@@ -2322,7 +2324,7 @@ export function ravenTests() {
         if (device === 'phone') {
           t.check(s.own && s.below, `phone: the strip is not on its own line under the status: ${JSON.stringify(s)}`)
         } else {
-          t.check(s.own ? s.below : s.beside, `the strip is neither beside the status nor under it: ${JSON.stringify(s)}`)
+          t.check(s.own ? s.below : s.beside && s.snug, `the strip is neither right after the status nor under it: ${JSON.stringify(s)}`)
         }
         if (device === 'desktop') {
           // a 1600 px window has the room for the whole strip in the row: both bars and both resets

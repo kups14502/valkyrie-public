@@ -317,8 +317,11 @@ function ProjectBody({ doc, now, onChanged }: { doc: ProjectDoc; now: number; on
       if (r && r.ok === false) throw new Error(r.detail ?? `${s.host} refused`)
       toast(`Stopped "${title}"`)
     } catch (e) {
-      if (httpStatus(e) !== 404) throw e
-      toast(`"${title}" was not running`)
+      const st = httpStatus(e)
+      // 502 to 504: the host goes on with the stop after the API stopped waiting
+      if (st === 502 || st === 503 || st === 504) toast(`Closed "${title}". ${hostLabel(s.host)} is slow to answer, so its list can take a minute to catch up`, { ms: 6000 })
+      else if (st !== 404) throw e
+      else toast(`"${title}" was not running`)
     }
     setOver((m) => new Map(m).set(s.id, { patch: { activity: 'closed', live: false }, at: Date.now() }))
     setExp(null)

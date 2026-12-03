@@ -909,6 +909,29 @@ async function readyState(pane: string, until: number): Promise<ReadyState> {
 
 type Reopened = { pane: string; label: string; sessionId: string; main?: string }
 
+// A personal (Thor) session he reopened through Raven opens where he can see it: a window on thor's screen, the way
+// his Sessions tab's "On thor's screen" does. In a hidden pane he saw it open on the Sessions tab and nowhere on
+// thor, and could neither open nor close it (2026-12-03, Crewtastrophe). A main terminal stays Raven's pane.
+const SCREEN_AREAS = new Set(['personal'])
+
+const opensOnScreen = (row: BoardRow): boolean =>
+  SCREEN_AREAS.has(typeof row.area === 'string' ? row.area : '') && !Object.values(mainsMap()).some((m) => m.sessionId === rowId(row))
+
+type OnScreen = { label: string; sessionId: string; already: boolean; slow: boolean }
+
+/** Opens a closed personal session in a window on thor's screen; throws plain words when thor refuses. */
+async function reopenOnScreen(row: BoardRow, o: { watch: boolean; followUp?: string; title?: string }): Promise<OnScreen> {
+  const sessionId = rowId(row)
+  const label = boardTitle(row)
+  const r = await io.launchOnScreen(sessionId)
+  if (!r.ok && !r.slow) throw new RavenToolError(`could not open ${label} on thor's screen: ${r.detail}. Nothing was opened in Valkyrie either.`)
+  if (o.watch) await startWatch({ pane: '', label, sessionId, followUp: o.followUp, title: o.title, host: 'thor' })
+  return { label, sessionId, already: r.ok && r.already, slow: !r.ok }
+}
+
+const SCREEN_NOTE = "in a window on thor's screen, where Brendon sees it, not in a pane here. It is his window: session_send and session_screen "
+  + 'reach it by its conversation id, and session_stop does not close it. Tell him it is open on his screen.'
+
 class RecoverFull extends RavenToolError {}
 
 /**
@@ -1271,6 +1294,8 @@ export function registerSessionTools(server: McpServer, ctx: RavenToolCtx): void
   server.registerTool('session_recover', {
     description: 'Reopen a closed Claude session, exactly as the Desk\'s Recover does: claude --resume of that conversation in a new pane on thor, in its own folder and '
       + 'context, under its own title, as one of Brendon\'s Desk tabs. Waits for its prompt (up to 45 s), so session_send and session_screen work on it right after. '
+      + 'A personal (Thor) session that is not a main terminal opens in a window on thor\'s screen instead, the way his Sessions tab\'s "On thor\'s screen" does, '
+      + 'so he can see it: it is his window, session_send and session_screen reach it by its id, and session_stop does not close it. '
       + 'session: its conversation id, a pane name, or part of its title (sessions_closed lists them). If it is already running, that pane comes back and nothing new opens. '
       + 'A session marked done is reopened only by its exact conversation id. Or area (Thor, Odin, or a work area by its name on the Desk) reopens every closed, not done session there, '
       + 'like that area\'s Recover button on the Desk. Use it instead of session_start whenever an existing session fits: he names one, or says "the existing session". '
@@ -1306,6 +1331,15 @@ export function registerSessionTools(server: McpServer, ctx: RavenToolCtx): void
           note: 'already running outside Valkyrie (a window or an ssh login on thor), so nothing was opened: session_send types into it by this id',
         }
       }
+      if (opensOnScreen(pick.row)) {
+        const w = await reopenOnScreen(pick.row, { watch, followUp: a.followUp, title })
+        ctx.acted()
+        return {
+          session: w.label, sessionId: w.sessionId, on: "thor's screen",
+          note: w.slow ? `thor is slow to answer, so the window can take a minute to show. It opens ${SCREEN_NOTE}` : `${w.already ? 'It was already open' : 'Opened'} ${SCREEN_NOTE}`,
+          ...(pick.done ? { wasDone: true } : {}), watching: watch,
+        }
+      }
       const r = await reopenOne(pick.row, { watch, followUp: a.followUp, title })
       ctx.acted()
       const state = await readyState(r.pane, io.now() + PROMPT_WAIT_MS)
@@ -1336,11 +1370,14 @@ export function registerSessionTools(server: McpServer, ctx: RavenToolCtx): void
     }
     const byId = new Map(rows.map((r) => [rowId(r), r]))
     const opened: Reopened[] = []
+    const onScreen: OnScreen[] = []
     const failed: { title: string; sessionId: string; error: string }[] = []
     let full = ''
     for (const [i, c] of list.entries()) {
       try {
-        opened.push(await reopenOne(byId.get(c.sessionId)!, { watch }))
+        const row = byId.get(c.sessionId)!
+        if (opensOnScreen(row)) onScreen.push(await reopenOnScreen(row, { watch }))
+        else opened.push(await reopenOne(row, { watch }))
         ctx.acted()
       } catch (e) {
         if (e instanceof RecoverFull) {
@@ -1356,8 +1393,12 @@ export function registerSessionTools(server: McpServer, ctx: RavenToolCtx): void
     const states = await pool(opened, 4, (r) => readyState(r.pane, until))
     for (const [i, r] of opened.entries()) if (states[i] === 'ended') removeWatch(r.pane)
     return {
-      area: names.name(list[0].area), reopened: opened.length, of: list.length,
+      area: names.name(list[0].area), reopened: opened.length + onScreen.length, of: list.length,
       sessions: opened.map((r, i) => ({ pane: r.pane, label: r.label, sessionId: r.sessionId, state: states[i], ...(r.main ? { main: r.main } : {}) })),
+      ...(onScreen.length ? {
+        onThorScreen: onScreen.map((w) => ({ session: w.label, sessionId: w.sessionId, ...(w.slow ? { slow: true } : {}), ...(w.already ? { already: true } : {}) })),
+        note: `The onThorScreen ones opened ${SCREEN_NOTE}`,
+      } : {}),
       ...(failed.length ? { failed } : {}),
       ...(full ? { stopped: `${full}: ${list.length - opened.length - failed.length} left closed` } : {}),
       watching: watch,

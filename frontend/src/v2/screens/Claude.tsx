@@ -285,10 +285,103 @@ async function freshPanes(qc: QueryClient): Promise<TermSession[]> {
   }
 }
 
+/** The host took longer than the API waits (504: it can still open it), or dropped the launch from its queue (503). */
+class HostBusy extends Error {
+  readonly mayLand: boolean
+  constructor(message: string, mayLand: boolean) {
+    super(message)
+    this.mayLand = mayLand
+  }
+}
+
+/** The host says a Claude already runs the session, or is opening it (409). */
+class AlreadyOpen extends Error {}
+
 /** launchSessionOnHost folds a missing or failing launcher into ok:false; here that is a failure like any other. */
 async function launchOn(id: string, host: string): Promise<void> {
-  const r = await launchSessionOnHost(id, '', host)
-  if (!r.ok) throw new Error(r.detail ?? `${host} launcher unavailable (${r.status})`)
+  let r: Awaited<ReturnType<typeof launchSessionOnHost>>
+  try {
+    r = await launchSessionOnHost(id, '', host)
+  } catch (e) {
+    if (httpStatus((e as Error | null)?.cause) === 409) throw new AlreadyOpen((e as Error).message)
+    throw e
+  }
+  if (r.ok) return
+  if (r.status === 504) throw new HostBusy(`${host} is slow to answer`, true)
+  if (r.status === 503) throw new HostBusy(`${host} is busy`, false)
+  throw new Error(r.detail ?? `${host} launcher unavailable (${r.status})`)
+}
+
+/** Reads thor's board until it shows the session running (or not), for up to `ms`. */
+async function waitBoard(qc: QueryClient, id: string, live: boolean, ms: number): Promise<boolean> {
+  const until = Date.now() + ms
+  while (Date.now() < until) {
+    await sleep(4_000)
+    try {
+      const r = await qc.fetchQuery({ queryKey: ['sessionList'], queryFn: fetchSessionList, staleTime: 0 })
+      if (r.installed && r.sessions.some((x) => x.sessionId === id && x.live) === live) return true
+    } catch {
+      // thor still busy: read again
+    }
+  }
+  return false
+}
+
+/**
+ * Resume on thor's screen, through a slow thor. Its agent answers one request
+ * at a time, so a launch can outlast the API's wait (504) and still open, or be
+ * dropped from the agent's queue (503). A slow one is waited for on thor's
+ * board and sent once more only when the board never shows it running; thor
+ * refuses a launch of a session that runs or is opening (409), so the second
+ * send cannot open a second window. 'already': it ran before this asked.
+ */
+async function launchVisible(qc: QueryClient, id: string, onSlow: (text: string) => void): Promise<'opened' | 'already'> {
+  for (let n = 1; ; n++) {
+    try {
+      await launchOn(id, HOME_HOST)
+      return 'opened'
+    } catch (e) {
+      if (e instanceof AlreadyOpen) return n > 1 ? 'opened' : 'already'
+      if (!(e instanceof HostBusy)) throw e
+      if (n >= 2) {
+        throw new Error(e.mayLand
+          ? `${HOME_HOST} is still busy. The window can still open: if none shows in a minute, open it again`
+          : `${HOME_HOST} is busy and turned it away twice. Try again in a minute`, { cause: e })
+      }
+      onSlow(e.mayLand ? `${HOME_HOST} is slow to answer. Waiting for the window` : `${HOME_HOST} is busy. Trying again`)
+      if (e.mayLand && (await waitBoard(qc, id, true, 45_000))) return 'opened'
+      if (!e.mayLand) await sleep(5_000)
+    }
+  }
+}
+
+/**
+ * Ends a session wherever it runs: on its host first (its background work goes
+ * with it), then any pane here. 'slow': the host did not answer in time, or
+ * could not be reached; the stop goes on there, and the row is cleared anyway.
+ */
+async function endSession(id: string, host: string, panes: string[]): Promise<'stopped' | 'none' | 'slow'> {
+  let out: 'stopped' | 'none' | 'slow'
+  try {
+    const r = await stopSessionOnHost(id, host)
+    if (r && r.ok === false) throw new Error(r.detail ?? `${host} refused`)
+    out = 'stopped'
+  } catch (e) {
+    const st = httpStatus(e)
+    if (st === 404) out = 'none'
+    else if (st === 502 || st === 503 || st === 504) out = 'slow'
+    else throw e
+  }
+  for (const p of panes) {
+    try {
+      await killTermSession(p)
+      if (out === 'none') out = 'stopped'
+    } catch (e) {
+      // 404: that pane had already ended, so it is closed
+      if (httpStatus(e) !== 404) throw e
+    }
+  }
+  return out
 }
 
 /**
@@ -857,8 +950,10 @@ export default function Claude({ active, sub, setSub }: ScreenProps) {
     putBack(undo.rows)
   }
 
-  // Stop closes the row at once; a refusal brings it back. 404 means nothing
-  // runs under that id any more: it exited before the board noticed.
+  // Stop closes the row at once, and every pane here that holds it (a dead one
+  // too). Only a refusal from the host brings it back: a 404 means nothing runs
+  // under that id any more, and a host that did not answer in time goes on with
+  // the stop, so the row stays closed until the board says otherwise.
   const stop = (s: Row) => {
     if (busyRef.current.has(s.id)) return
     const title = nameOf(s)
@@ -867,17 +962,15 @@ export default function Claude({ active, sub, setSub }: ScreenProps) {
     setExpRow(null)
     setRowBusy([s.id], 'stop')
     setStopped((m) => new Map(m).set(s.id, Date.now()))
-    void stopSessionOnHost(s.id, s.host)
-      .then((r) => {
-        if (r && r.ok === false) throw new Error(r.detail ?? `${s.host} refused`)
+    const panes = (qc.getQueryData<TermSession[]>(TERMS_KEY) ?? []).filter((t) => paneSid(t) === s.id).map((t) => t.name)
+    void endSession(s.id, s.host, panes)
+      .then((how) => {
         setStopped((m) => new Map(m).set(s.id, Date.now()))
-        toast(`Stopped ${title}`)
+        if (panes.length) qc.setQueryData<TermSession[]>(TERMS_KEY, (old) => old?.filter((t) => !panes.includes(t.name)))
+        if (how === 'slow') toast(`Closed ${title}. ${hostLabel(s.host)} is slow to answer, so its list can take a minute to catch up`, { ms: 6000 })
+        else toast(how === 'stopped' ? `Stopped ${title}` : `${title} was not running`)
       })
       .catch((e: unknown) => {
-        if (httpStatus(e) === 404) {
-          toast(`${title} was not running`)
-          return
-        }
         captureFlip()
         setStopped((m) => {
           const n = new Map(m)
@@ -935,7 +1028,9 @@ export default function Claude({ active, sub, setSub }: ScreenProps) {
         if (r && r.ok === false) throw new Error(r.detail ?? `${s.host} refused`)
         markStopped(s.id)
       } catch (e) {
-        if (httpStatus(e) === 404) markStopped(s.id)
+        // 404: nothing ran it; 502 to 504: the host goes on with the stop after the API stopped waiting
+        const st = httpStatus(e)
+        if (st === 404 || st === 502 || st === 503 || st === 504) markStopped(s.id)
         else {
           failed += 1
           error ??= e
@@ -1014,20 +1109,30 @@ export default function Claude({ active, sub, setSub }: ScreenProps) {
 
   // Resume on thor's own screen (Windows Terminal on its desk) from the page or
   // another machine: the session then lives on thor and outlasts this connection.
+  // A session in a pane here (one Raven reopened, which he cannot see on thor)
+  // leaves the pane first, so it opens where he can see it. A slow thor is
+  // waited for (launchVisible), and the row says opening until it answers.
   const openOnScreen = async (s: Row) => {
     if (busyRef.current.has(s.id)) return
     const title = nameOf(s)
     const home = hostLabel(HOME_HOST)
     setRowBusy([s.id], 'open')
     try {
-      if (paneFor(await freshPanes(qc), s.id)) {
-        toast(`${title} is open in a terminal in Valkyrie. Close it first.`, { ms: 4000 })
-        return
+      const fresh = await freshPanes(qc)
+      const pane = paneFor(fresh, s.id)
+      if (pane) {
+        const held = fresh.filter((t) => paneSid(t) === s.id).map((t) => t.name)
+        toast(`Closing ${title} in Valkyrie to open it on ${home}'s screen`, { ms: 4000 })
+        const how = await endSession(s.id, HOME_HOST, held)
+        qc.setQueryData<TermSession[]>(TERMS_KEY, (old) => old?.filter((t) => !held.includes(t.name)))
+        // a stop thor finishes on its own: the window waits until thor says nothing runs it
+        if (how === 'slow') await waitBoard(qc, s.id, false, 45_000)
+        else await sleep(1500)
       }
-      await launchOn(s.id, HOME_HOST)
-      toast(`Opened ${title} on ${home}'s screen`)
+      const how = await launchVisible(qc, s.id, (text) => toast(`${title}: ${text}`, { ms: 8000 }))
+      toast(how === 'already' ? `${title} is already open on ${home}` : `Opened ${title} on ${home}'s screen`)
     } catch (e) {
-      toast(`Could not open ${title} on ${home}'s screen: ${errText(e)}`, { ms: 5000 })
+      toast(`Could not open ${title} on ${home}'s screen: ${errText(e)}`, { ms: 8000 })
     } finally {
       setRowBusy([s.id], null)
       refreshBoard()
@@ -1045,6 +1150,7 @@ export default function Claude({ active, sub, setSub }: ScreenProps) {
     // one window group at a time, so each window is made once and later tabs join it
     const ordered = groups ? [...rows].sort((a, b) => (groups.get(a.id) ?? '').localeCompare(groups.get(b.id) ?? '')) : rows
     let failed = 0
+    let slow = 0
     let error: unknown = null
     let lastGroup: string | null | undefined
     for (const [n, s] of ordered.entries()) {
@@ -1054,8 +1160,12 @@ export default function Claude({ active, sub, setSub }: ScreenProps) {
         if (where.remote) await openSessionHere(s.id, undefined, group)
         else await launchOn(s.id, HOME_HOST)
       } catch (e) {
-        failed += 1
-        error ??= e
+        // thor slow to answer still opens it; one it already runs is open
+        if (e instanceof HostBusy && e.mayLand) slow += 1
+        else if (!(e instanceof AlreadyOpen)) {
+          failed += 1
+          error ??= e
+        }
       }
       setRowBusy([s.id], null)
       setRecover((r) => r && { ...r, done: r.done + 1 })
@@ -1069,7 +1179,9 @@ export default function Claude({ active, sub, setSub }: ScreenProps) {
     setRecover(null)
     refreshBoard()
     const dest = where.remote ? 'here' : `on ${hostLabel(HOME_HOST)}`
-    if (failed) toast(`${failed} of ${rows.length} did not reopen ${dest}: ${errText(error)}`, { ms: 5000 })
+    const still = slow ? ` ${slow} more ${slow === 1 ? 'is' : 'are'} still opening: ${hostLabel(HOME_HOST)} is slow to answer.` : ''
+    if (failed) toast(`${failed} of ${rows.length} did not reopen ${dest}: ${errText(error)}.${still}`, { ms: 6000 })
+    else if (slow) toast(`Reopened ${rows.length - slow} ${dest}.${still}`, { ms: 6000 })
     else toast(`Reopened ${rows.length} ${dest}`)
   }
 
@@ -2247,6 +2359,7 @@ function OpenTerminals({ list, titles, now, hostLabel, k0, stopAll, open, onFold
   onWindow?: (t: TermSession, label: string) => void
   onClosed: () => void
 }) {
+  const qc = useQueryClient()
   const [all, setAll] = useState(false)
   const [armed, setArmed] = useState<string | null>(null)
   const [closing, setClosing] = useState<string | null>(null)
@@ -2257,14 +2370,20 @@ function OpenTerminals({ list, titles, now, hostLabel, k0, stopAll, open, onFold
   }, [armed])
   const sorted = [...list].sort((a, b) => a.createdAt - b.createdAt)
   const shown = all ? sorted : sorted.slice(0, TERMS_SHOWN)
+  // a dead or missing pane is closed too (404): it leaves the list at once
   const close = async (t: TermSession, label: string) => {
     setArmed(null)
     setClosing(t.name)
+    const drop = () => qc.setQueryData<TermSession[]>(TERMS_KEY, (old) => old?.filter((x) => x.name !== t.name))
     try {
       await killTermSession(t.name)
+      drop()
       toast(`Closed "${label}"`)
     } catch (e) {
-      if (httpStatus(e) !== 404) toast(`Could not close "${label}": ${errText(e)}`, { ms: 5000 })
+      if (httpStatus(e) === 404) {
+        drop()
+        toast(`Closed "${label}": it had already ended`)
+      } else toast(`Could not close "${label}": ${errText(e)}`, { ms: 5000 })
     } finally {
       setClosing(null)
       onClosed()
@@ -2380,17 +2499,17 @@ function SessionItem({ s, i, ctx, noArea = false }: { s: Row; i: number; ctx: Ro
   // the screens, beside Open (which is inside Valkyrie): only for thor's sessions and only
   // while nothing runs the session (a second Claude on one transcript)
   const free = s.host === HOME_HOST && !s.live && !pane
+  // in a pane here and not mid-turn: thor's screen moves it out of the pane, so a pane
+  // Raven reopened, which runs nowhere he can see on thor, is one press from a window
+  const moves = s.host === HOME_HOST && !!pane && s.activity !== 'working'
   // its own window: the pane it runs in, or a new pane for a thor session nothing runs
   const pop = ctx.where.windows && !locked && (!!pane || free)
   const hoverExtra: RowAction[] = []
   // bare: with On screen and Done beside it, a labeled New window pushed the bar over the row's middle, where a click opens the strip
-  if (pop) hoverExtra.push({ id: 'window', label: 'New window', icon: 'popout', tone: 'fg', run: () => ctx.onWindow(s), bare: free })
+  if (pop) hoverExtra.push({ id: 'window', label: 'New window', icon: 'popout', tone: 'fg', run: () => ctx.onWindow(s), bare: free || moves })
   // a terminal on the screen in front of him, one click from the row like Recover desk, not only in the tapped strip
-  if (free && !locked) {
-    hoverExtra.push(ctx.where.remote
-      ? { id: 'local', label: 'On this screen', icon: 'mimir', tone: 'fg', run: () => ctx.onLocal(s) }
-      : { id: 'screen', label: 'On screen', icon: hostIcon(HOME_HOST), tone: 'fg', run: () => ctx.onScreen(s) })
-  }
+  if (free && !locked && ctx.where.remote) hoverExtra.push({ id: 'local', label: 'On this screen', icon: 'mimir', tone: 'fg', run: () => ctx.onLocal(s) })
+  else if ((free || moves) && !locked && !ctx.where.remote) hoverExtra.push({ id: 'screen', label: 'On screen', icon: hostIcon(HOME_HOST), tone: 'fg', run: () => ctx.onScreen(s) })
   return (
     <div
       className="vc-item"
@@ -2441,7 +2560,8 @@ function SessionItem({ s, i, ctx, noArea = false }: { s: Row; i: number; ctx: Ro
           locked={locked}
           way={openState(s, pane, busy, ctx.hostLabel)}
           home={ctx.hostLabel(HOME_HOST)}
-          screen={free}
+          screen={free || moves}
+          moves={moves}
           local={free && ctx.where.remote}
           pop={pop}
           onOpen={() => ctx.onOpen(s)}
@@ -2461,7 +2581,7 @@ function SessionItem({ s, i, ctx, noArea = false }: { s: Row; i: number; ctx: Ro
  * so Open (inside Valkyrie) leads, then its own window, thor's screen and this
  * screen where those are ways in, then copy, done and stop.
  */
-function RowStrip({ s, live, locked, way, home, screen, local, pop, onOpen, onWindow, onScreen, onLocal, onDone, onStop }: {
+function RowStrip({ s, live, locked, way, home, screen, moves = false, local, pop, onOpen, onWindow, onScreen, onLocal, onDone, onStop }: {
   s: Row
   live: boolean
   /** a write for this row is in flight */
@@ -2471,6 +2591,8 @@ function RowStrip({ s, live, locked, way, home, screen, local, pop, onOpen, onWi
   home: string
   /** resume on thor's own screen is a second way in */
   screen: boolean
+  /** it runs in a pane here: thor's screen closes the pane first */
+  moves?: boolean
   /** the desktop app off thor: resume on this screen over SSH */
   local: boolean
   /** open it in its own window */
@@ -2512,7 +2634,14 @@ function RowStrip({ s, live, locked, way, home, screen, local, pop, onOpen, onWi
           </Press>
         )}
         {screen && (
-          <Press className="vc-sact" disabled={locked} title={`Resume it in a terminal window on ${home}'s screen, so it lives there and outlasts this connection`} onPress={onScreen}>
+          <Press
+            className="vc-sact"
+            disabled={locked}
+            title={moves
+              ? `Close it in Valkyrie and resume it in a terminal window on ${home}'s screen, where you can see it`
+              : `Resume it in a terminal window on ${home}'s screen, so it lives there and outlasts this connection`}
+            onPress={onScreen}
+          >
             <Icon name={hostIcon(HOME_HOST)} size={15} tone="dim" />
             {/* the picker's word on the phone, the whole place where there is room */}
             <span className="vc-iact-s">On screen</span>

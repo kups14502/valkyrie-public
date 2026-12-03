@@ -305,7 +305,8 @@ router.post('/terminal/sessions/:name/kill', async (req, res) => {
       console.error('[terminal] could not close runs for', name, (err as Error).message)
     }
   }
-  res.status(killed ? 200 : 404).json({ killed })
+  // 404 is a pane that is not there (dead and gone, or never was): closed either way, so the page clears it
+  res.status(killed ? 200 : 404).json({ killed, gone: true, ...(killed ? {} : { error: 'no such terminal: it had already closed' }) })
 })
 
 export default router

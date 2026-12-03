@@ -64,6 +64,13 @@ const PAGE_HOSTS = new Set((process.env.TERMINAL_HOSTS || 'thor').split(',').map
 // thor is on the tailnet, not the internet: a slow reply means it is asleep or
 // gone, not that it needs longer.
 const TIMEOUT_MS = 8_000
+// Except for an action. thor's agent serves one request at a time, so a stop or
+// a launch waits behind whatever runs ahead of it, then takes its own time: on
+// 2026-12-03, a disk-bound thor took 37 s for one Kill-Session.ps1, and a
+// launch queued behind Raven's stops took longer than 8 s. Both still happened
+// on thor after this side gave up, so the page called a stop and an open that
+// had worked failures. Under Cloudflare's 100 s, with room to answer.
+const ACTION_TIMEOUT_MS = Number(process.env.THOR_ACTION_TIMEOUT_MS || 60_000)
 // Restoring a whole desk opens tabs serially with a deliberate pause between
 // them, so that call legitimately takes longer.
 const RESTORE_TIMEOUT_MS = 60_000
@@ -73,6 +80,11 @@ const agent = new Agent({ connect: { timeout: 3_000 } })
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 type LauncherResult = { status: number; body: unknown }
+
+/** The host took longer than the leash: it can still be doing what was asked. */
+class LauncherTimeout extends Error {}
+
+const noAnswer = (timeoutMs: number) => new LauncherTimeout(`no answer in ${Math.round(timeoutMs / 1000)} s`)
 
 async function callLauncher(path: string, init: { method: string; body?: unknown }, timeoutMs = TIMEOUT_MS): Promise<LauncherResult> {
   const controller = new AbortController()
@@ -91,6 +103,8 @@ async function callLauncher(path: string, init: { method: string; body?: unknown
     let body: unknown = null
     try { body = await r.json() } catch { body = null }
     return { status: r.status, body }
+  } catch (err) {
+    throw controller.signal.aborted ? noAnswer(timeoutMs) : err
   } finally {
     clearTimeout(timer)
   }
@@ -136,9 +150,78 @@ async function callHostLauncher(
     let body: unknown = null
     try { body = await r.json() } catch { body = null }
     return { status: r.status, body }
+  } catch (err) {
+    throw controller.signal.aborted ? noAnswer(timeoutMs) : err
   } finally {
     clearTimeout(timer)
   }
+}
+
+// An action the host did not answer in time: 504 and slow, because it can still
+// land on the host (the page waits for it rather than calling it failed). 502 is
+// a host that could not be reached at all.
+function actionFailed(res: import('express').Response, host: string, err: unknown) {
+  if (err instanceof LauncherTimeout) return res.status(504).json({ error: `${host} is slow to answer`, detail: err.message, slow: true })
+  return res.status(502).json({ error: `${host} is not answering`, detail: (err as Error).message })
+}
+
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
+
+// ----------------------------------------------------------------- stops ----
+// thor's agent runs a stop in the background when asked (POST /stop with async,
+// Stop-SessionJob.ps1, since 2026-12-03) and answers 202 at once, so a slow kill
+// no longer holds every request behind it. stopOn polls GET /stop-status for the
+// answer, which thor gives by what it shows afterwards: no live Claude is
+// stopped. An agent without it answers the stop itself, as before.
+const STOP_POLL_MS = 1_000
+
+async function stopOn(launcher: Launcher, sessionId: string, timeoutMs = ACTION_TIMEOUT_MS): Promise<LauncherResult> {
+  const until = Date.now() + timeoutMs
+  const r = await callHostLauncher(launcher, '/stop', { method: 'POST', body: { sessionId, async: true } }, timeoutMs)
+  if (r.status !== 202) return r
+  for (;;) {
+    await sleep(STOP_POLL_MS)
+    const left = until - Date.now()
+    if (left <= 0) throw noAnswer(timeoutMs)
+    let s: LauncherResult
+    try {
+      s = await callHostLauncher(launcher, `/stop-status?sessionId=${sessionId}`, { method: 'GET' }, Math.min(left, TIMEOUT_MS))
+    } catch {
+      // the agent restarting or busy for a moment: the job goes on there, so ask again
+      continue
+    }
+    const j = (s.body ?? {}) as { state?: unknown; detail?: unknown }
+    const detail = typeof j.detail === 'string' && j.detail ? j.detail : null
+    if (s.status !== 200 || j.state === 'running') continue
+    if (j.state === 'stopped') return { status: 200, body: { ok: true, detail: 'stopped' } }
+    if (j.state === 'none') return { status: 404, body: { ok: false, detail: detail ?? 'no live process for that session' } }
+    return { status: 500, body: { ok: false, detail: detail ?? 'could not stop the session' } }
+  }
+}
+
+// Brendon's actions first. Raven's stops and launches go to thor one at a time,
+// and none starts while one of his is on its way: on 2026-12-03 his launch
+// waited behind Raven's twelve stops and failed. One already running on thor
+// still finishes first (thor does one launch at a time, and one elevated kill).
+let hisActions = 0
+let ravenChain: Promise<unknown> = Promise.resolve()
+
+async function his<T>(fn: () => Promise<T>): Promise<T> {
+  hisActions++
+  try {
+    return await fn()
+  } finally {
+    hisActions--
+  }
+}
+
+function ravens<T>(fn: () => Promise<T>): Promise<T> {
+  const run = ravenChain.then(async () => {
+    while (hisActions > 0) await sleep(500)
+    return fn()
+  })
+  ravenChain = run.catch(() => undefined)
+  return run
 }
 
 // 501 rather than 500 when the token is absent, because the frontend treats
@@ -217,10 +300,10 @@ router.post('/hosts/:host/launch', async (req, res) => {
   if (!UUID_RE.test(sessionId)) return res.status(400).json({ error: 'sessionId must be a uuid' })
   // Note what is NOT forwarded: any cwd the caller sent. The host resolves it.
   try {
-    const r = await callHostLauncher(launcher, '/launch', { method: 'POST', body: { sessionId } })
+    const r = await his(() => callHostLauncher(launcher, '/launch', { method: 'POST', body: { sessionId } }, ACTION_TIMEOUT_MS))
     return res.status(r.status).json(r.body)
   } catch (err) {
-    return res.status(502).json({ error: `${req.params.host} is not answering`, detail: (err as Error).message })
+    return actionFailed(res, String(req.params.host), err)
   }
 })
 
@@ -230,10 +313,10 @@ router.post('/hosts/:host/stop', async (req, res) => {
   const sessionId = String((req.body ?? {}).sessionId ?? '')
   if (!UUID_RE.test(sessionId)) return res.status(400).json({ error: 'sessionId must be a uuid' })
   try {
-    const r = await callHostLauncher(launcher, '/stop', { method: 'POST', body: { sessionId } })
+    const r = await his(() => stopOn(launcher, sessionId))
     return res.status(r.status).json(r.body)
   } catch (err) {
-    return res.status(502).json({ error: `${req.params.host} is not answering`, detail: (err as Error).message })
+    return actionFailed(res, String(req.params.host), err)
   }
 })
 
@@ -451,16 +534,39 @@ export async function markSessionsDone(ids: string[], host = 'thor'): Promise<bo
 /**
  * Ends a conversation's Claude on its machine, background shells and monitors first (thor's Kill-Session.ps1),
  * the same call as the board's stop. 'stopped', 'none' when nothing runs it there, 'failed' when the host cannot say.
- * An SSH-opened session is killed elevated through a scheduled task, which can take about 12 s.
+ * An SSH-opened session is killed elevated through a scheduled task, which can take about 12 s, and 40 s on a busy thor.
  */
 export async function stopSessionOnHost(sessionId: string, host = 'thor'): Promise<'stopped' | 'none' | 'failed'> {
   const launcher = LAUNCHERS[host]
   if (!launcher?.token || !UUID_RE.test(sessionId)) return 'failed'
   try {
-    const r = await callHostLauncher(launcher, '/stop', { method: 'POST', body: { sessionId } }, 20_000)
+    const r = await ravens(() => stopOn(launcher, sessionId))
     return r.status === 200 ? 'stopped' : r.status === 404 ? 'none' : 'failed'
   } catch {
     return 'failed'
+  }
+}
+
+export type ScreenLaunch = { ok: true; already: boolean } | { ok: false; slow: boolean; detail: string }
+
+/**
+ * Raven's open of a session in a window on thor's screen, the way his Sessions tab's "On thor's screen" opens one
+ * (POST /launch), after any action of his. already: thor says it runs (a window, or a pane here). slow: no answer
+ * in time, and the window can still open.
+ */
+export async function launchOnScreen(sessionId: string, host = 'thor'): Promise<ScreenLaunch> {
+  const launcher = LAUNCHERS[host]
+  if (!launcher?.token) return { ok: false, slow: false, detail: `${host} has no launcher set up on the api host` }
+  if (!UUID_RE.test(sessionId)) return { ok: false, slow: false, detail: 'not a conversation id' }
+  try {
+    const r = await ravens(() => callHostLauncher(launcher, '/launch', { method: 'POST', body: { sessionId } }, ACTION_TIMEOUT_MS))
+    const b = (r.body ?? {}) as { detail?: unknown; error?: unknown }
+    if (r.status === 200) return { ok: true, already: false }
+    if (r.status === 409) return { ok: true, already: true }
+    const said = typeof b.detail === 'string' && b.detail ? b.detail : typeof b.error === 'string' && b.error ? b.error : `${host} answered ${r.status}`
+    return { ok: false, slow: r.status === 503, detail: said }
+  } catch (err) {
+    return { ok: false, slow: err instanceof LauncherTimeout, detail: (err as Error).message }
   }
 }
 
@@ -543,10 +649,10 @@ router.post('/hosts/:host/launch-new', async (req, res) => {
   const target = String((req.body ?? {}).target ?? '')
   if (!TARGET_RE.test(target)) return res.status(400).json({ error: 'target must be a launch-target key' })
   try {
-    const r = await callHostLauncher(launcher, '/launch-new', { method: 'POST', body: { target } }, 20_000)
+    const r = await his(() => callHostLauncher(launcher, '/launch-new', { method: 'POST', body: { target } }, ACTION_TIMEOUT_MS))
     return res.status(r.status).json(r.body)
   } catch (err) {
-    return res.status(502).json({ error: `${name} is not answering`, detail: (err as Error).message })
+    return actionFailed(res, name, err)
   }
 })
 

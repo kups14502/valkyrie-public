@@ -524,14 +524,21 @@ export async function hasSession(name: string): Promise<boolean> {
 // then tears down that login's ConPTY and the process tree under it, so this
 // is also how a Claude session started from the phone is stopped. The
 // transcript on thor is untouched and the conversation resumes anywhere by id.
+//
+// true when this call ended it. A pane that is already gone is false: closing
+// one that is dead or missing is done, and the page just clears it. A tmux that
+// did not answer in time is asked once more before the pane counts as gone.
 export async function killSession(name: string): Promise<boolean> {
   if (!SESSION_NAME_RE.test(name)) return false
-  try {
-    await tmux(['kill-session', '-t', `=${name}`], 5_000)
-    return true
-  } catch {
-    return false
+  for (const ms of [5_000, 15_000]) {
+    try {
+      await tmux(['kill-session', '-t', `=${name}`], ms)
+      return true
+    } catch {
+      if (!(await hasSession(name))) return false
+    }
   }
+  return false
 }
 
 // ------------------------------------------------------------ scrollback ----

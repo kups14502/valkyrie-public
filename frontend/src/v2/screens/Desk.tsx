@@ -844,12 +844,15 @@ export default function Desk({ active }: ScreenProps) {
 
   const stop = async (name: string) => {
     setMenu(null)
+    // gone now: the read below then confirms an empty list at once (one empty answer alone is held over)
+    const drop = () => qc.setQueryData<TermSession[]>(['term', 'sessions'], (old) => old?.filter((s) => s.name !== name))
     try {
       await killTermSession(name)
-      // gone now: the read below then confirms an empty list at once (one empty answer alone is held over)
-      qc.setQueryData<TermSession[]>(['term', 'sessions'], (old) => old?.filter((s) => s.name !== name))
+      drop()
     } catch (e) {
-      toast(`Could not stop it: ${errText(e)}`, { ms: 5000 })
+      // 404: the pane had already ended or gone, so it is closed: clear it
+      if ((e as { response?: { status?: number } } | null)?.response?.status === 404) drop()
+      else toast(`Could not stop it: ${errText(e)}`, { ms: 5000 })
     }
     await qc.invalidateQueries({ queryKey: ['term', 'sessions'] })
     // stopping a Claude pane ends it on thor too, so the board's live set just changed

@@ -5,7 +5,7 @@ import {
 } from '../../../terminal/tmux.js'
 import { pageFrom, paneTranscript, readerFor } from '../../../terminal/transcriptFeed.js'
 import type { TranscriptPage } from '../../../terminal/transcript.js'
-import { boardNow, boardSessions, launchTargets, markSessionsDone, stopSessionOnHost, uploadToThor, type LaunchTargetInfo } from '../../../routes/hostLaunch.js'
+import { boardNow, boardSessions, launchOnScreen, launchTargets, markSessionsDone, stopSessionOnHost, uploadToThor, type LaunchTargetInfo, type ScreenLaunch } from '../../../routes/hostLaunch.js'
 import { resumeOnThor } from '../../../terminal/resume.js'
 import { getRavenFile } from '../files.js'
 import { findOutside, outsideIo } from './outside.js'
@@ -52,6 +52,8 @@ export type RavenToolsIo = {
   markDone: (sessionIds: string[]) => Promise<boolean>
   /** ends a conversation's Claude on thor, its background shells and monitors first; 'none' when nothing runs it there */
   stopOnThor: (sessionId: string) => Promise<'stopped' | 'none' | 'failed'>
+  /** a window on thor's screen, as his Sessions tab's "On thor's screen" opens one */
+  launchOnScreen: (sessionId: string) => Promise<ScreenLaunch>
   uploadToThor: (name: string, data: Buffer) => Promise<{ path: string }>
   /** a DM attachment and where its bytes are (lib/raven/files.ts) */
   ravenFile: (id: string) => { file: RavenFile; path: string } | null
@@ -108,6 +110,7 @@ const real: RavenToolsIo = {
   boardCached: () => boardNow()?.rows ?? null,
   markDone: (ids) => markSessionsDone(ids),
   stopOnThor: (id) => stopSessionOnHost(id),
+  launchOnScreen: (id) => launchOnScreen(id),
   uploadToThor,
   ravenFile: (id) => getRavenFile(id),
   readFile: (p) => readFile(p),

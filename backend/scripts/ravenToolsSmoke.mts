@@ -464,6 +464,9 @@ const doneMarks: string[] = []
 let doneFails = false
 // thor's stop (Kill-Session.ps1): what was asked, and which panes were killed by then
 const thorStops: { sid: string; killedThen: string[] }[] = []
+// session_recover's windows on thor's screen (POST /launch, a personal session), and thor's answer
+const screenLaunches: string[] = []
+let screenAnswer: { ok: true; already: boolean } | { ok: false; slow: boolean; detail: string } = { ok: true, already: false }
 let thorStopAnswer: 'stopped' | 'none' | 'failed' = 'stopped'
 let targetsUp = true
 async function fakeCapture(p: string): Promise<string | null> {
@@ -528,6 +531,7 @@ const fakeIo = {
   readFile: async () => Buffer.from('jpeg'),
   markDone: async (ids: string[]) => { if (doneFails) return false; doneMarks.push(...ids); return true },
   stopOnThor: async (sid: string) => { thorStops.push({ sid, killedThen: [...killed] }); return thorStopAnswer },
+  launchOnScreen: async (sid: string) => { screenLaunches.push(sid); return screenAnswer },
   sleep: async (ms: number) => { clock += ms },
   now: () => clock,
 }
@@ -2310,6 +2314,21 @@ agents.syncRoster()
   delete (fakeIo as any).boardCached
   ioMod.setRavenToolsIo(fakeIo)
   boardUp = true
+
+  // a personal (Thor) one opens in a window on thor's screen, as his Sessions tab's "On thor's screen" does, never a
+  // hidden pane (2026-12-03: Crewtastrophe ran in a pane he could not see, open or close)
+  const p0 = resumed.length
+  r = await call('session_recover', { session: 'raven research' })
+  check("session_recover: a personal one opens on thor's screen, no pane", !r.isError && screenLaunches.at(-1) === ids.mine && resumed.length === p0
+    && r.json.on === "thor's screen" && r.json.pane === undefined && /his window/.test(r.json.note) && /session_stop does not close it/.test(r.json.note), r)
+  check('session_recover: the window is watched by its conversation id', Boolean(watch.getWatch(watch.watchKey('', ids.mine))), watch.listWatches())
+  screenAnswer = { ok: false, slow: true, detail: 'no answer in 60 s' }
+  r = await call('session_recover', { session: ids.mine, watch: false })
+  check('session_recover: thor slow says the window can take a minute', !r.isError && /slow to answer/.test(r.json.note) && resumed.length === p0, r)
+  screenAnswer = { ok: false, slow: false, detail: 'unknown session on this host' }
+  r = await call('session_recover', { session: ids.mine, watch: false })
+  check('session_recover: thor refusing says so, and nothing opens in a pane', r.isError && /on thor's screen: unknown session/.test(r.text) && /Nothing was opened in Valkyrie/.test(r.text) && resumed.length === p0, r)
+  screenAnswer = { ok: true, already: false }
 
   for (const w of watch.listWatches()) watch.removeWatch(w.key)
   board.splice(board.length - added, added)
