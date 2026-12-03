@@ -18,7 +18,7 @@ import { AREAS } from './projectAreas.js'
 import { MIXABLE_AREAS } from './projectTypes.js'
 import { RAVEN_CHANNEL, type RavenNotice } from './raven/types.js'
 import { notifyRaven, wakeRavenWith } from './raven/hooks.js'
-import { featureAgent, featureAgents, featureEvent } from './featureAgents.js'
+import { AGENT_BUILTIN_OK, featureAgent, featureAgents, featureEvent } from './featureAgents.js'
 import { ravenPush } from './raven/push.js'
 import { ensureRavenChannel } from './raven/channel.js'
 
@@ -52,6 +52,8 @@ export const AGENT_MODEL = process.env.AGENTS_MODEL || 'claude-sonnet-5'
 /** How deep one agent waking another may go before the chain stops. */
 export const MAX_HOP = 3
 const MCP_URL = process.env.AGENTS_MCP_URL || `http://127.0.0.1:${process.env.PORT || 3001}/api/agent-mcp`
+/** Every built-in tool an agent run is refused; a feature agent's read-only web tools come off it (builtinTools). */
+const AGENT_DENY = ['Bash', 'Edit', 'Write', 'Read', 'Glob', 'Grep', 'NotebookEdit', 'WebFetch', 'WebSearch', 'Task', 'TodoWrite']
 const BROWSER_MCP = process.env.AGENTS_BROWSER_MCP || '/home/brendon/odin-browser/mcp/node_modules/@playwright/mcp/cli.js'
 /** The smoke test shrinks every wake delay; production runs at 1. */
 const DELAY_SCALE = Number(process.env.AGENTS_DELAY_SCALE || 1)
@@ -405,6 +407,7 @@ async function runAgent(agentId: string): Promise<void> {
     const mcpFile = path.join(dir, 'mcp.json')
     await writeFile(mcpFile, JSON.stringify({ mcpServers: servers }), { mode: 0o600 })
     const { system, prompt } = await buildPrompt(agent, events)
+    const builtin: string[] = (featureAgent(agentId)?.builtinTools ?? []).filter((t) => (AGENT_BUILTIN_OK as readonly string[]).includes(t))
     const result = await runClaude([
       '-p', prompt,
       '--model', agent.model || AGENT_MODEL,
@@ -413,9 +416,10 @@ async function runAgent(agentId: string): Promise<void> {
       '--strict-mcp-config', `--mcp-config=${mcpFile}`,
       '--permission-mode', 'bypassPermissions',
       // the valkyrie tools (and the browser for the shopping agent) are all an agent acts with: no built-in tool at all
-      // (the deny list alone leaves Monitor, which runs shell commands, and the tools that message other sessions)
-      '--tools', '',
-      '--disallowed-tools', 'Bash,Edit,Write,Read,Glob,Grep,NotebookEdit,WebFetch,WebSearch,Task,TodoWrite',
+      // (the deny list alone leaves Monitor, which runs shell commands, and the tools that message other sessions),
+      // except the read-only web research a feature agent asks for (FeatureAgentDef.builtinTools)
+      '--tools', builtin.join(','),
+      '--disallowed-tools', AGENT_DENY.filter((t) => !builtin.includes(t)).join(','),
       '--no-session-persistence',
     ], { cwd: work, scratch: dir, timeoutMs: RUN_TIMEOUT_MS, retryable: () => ctx.acted === 0 })
     endRun(runId, { status: 'done', summary: result.text.trim(), cred: result.cred, costUsd: result.costUsd, turns: result.turns, durationMs: Date.now() - t0 })

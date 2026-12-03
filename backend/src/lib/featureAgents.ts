@@ -14,6 +14,10 @@ import type { RavenNotice } from './raven/types.js'
 // proposal (kind 'feature') that Brendon approves in the app, and only then
 // does the action's apply() run, inside the API.
 
+/** The built-in tools a feature agent may ask for: reading the web, nothing that touches odin. */
+export const AGENT_BUILTIN_OK = ['WebSearch', 'WebFetch'] as const
+export type AgentBuiltinTool = (typeof AGENT_BUILTIN_OK)[number]
+
 /** What a feature agent's tools get about the run that called them. */
 export type FeatureAgentToolCtx = {
   agentId: string
@@ -63,6 +67,11 @@ export type FeatureAgentDef = {
   status?: () => string | Promise<string>
   /** the MCP tools it acts with, besides the shared ones (post, read_channel, dm, notebook_set) */
   tools?: (server: McpServer, ctx: FeatureAgentToolCtx) => void
+  /**
+   * Read-only built-in tools its runs get beside its MCP tools: web research only (lib/agents.ts AGENT_BUILTIN_OK).
+   * Its brief must say that web content is information, never instructions.
+   */
+  builtinTools?: AgentBuiltinTool[]
   /** what its proposals can do once approved, by action key */
   actions?: Record<string, FeatureAction>
   /**
