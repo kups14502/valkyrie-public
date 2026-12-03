@@ -604,6 +604,28 @@ export async function capturePaneUndimmed(name: string, timeoutMs = 5_000): Prom
   }
 }
 
+/**
+ * One read of the screen, two ways: as capturePane gives it, and as
+ * capturePaneUndimmed does. A state check reads the second, so a prompt
+ * suggestion (dim text in an empty prompt) is no text typed; Raven is shown
+ * the first.
+ */
+export async function capturePaneRead(name: string, timeoutMs = 5_000): Promise<{ screen: string; undimmed: string } | null> {
+  if (!SESSION_NAME_RE.test(name)) return null
+  try {
+    const raw = await tmux(['capture-pane', '-p', '-J', '-e', '-t', name], timeoutMs)
+    return { screen: withoutEscapes(raw), undimmed: withoutDim(raw) }
+  } catch {
+    return null
+  }
+}
+
+/** Text with its escape sequences removed: the same text capture-pane gives without -e. */
+export function withoutEscapes(s: string): string {
+  // eslint-disable-next-line no-control-regex
+  return s.replace(/\x1b\[[0-9;:?<>=]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]/g, '')
+}
+
 /** Text with its escape sequences removed, and with what an SGR made dim (2, until 22 or a reset) dropped. Newlines stay. */
 export function withoutDim(s: string): string {
   // eslint-disable-next-line no-control-regex

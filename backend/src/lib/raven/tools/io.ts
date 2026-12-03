@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import {
-  capturePane, capturePaneUndimmed, createSession, endScroll, killSession, listSessions, odinTargets, paneFacts, paneInMode, sendPaneKeys, typeLine, serverUp,
+  capturePane, capturePaneRead, capturePaneUndimmed, createSession, endScroll, killSession, listSessions, odinTargets, paneFacts, paneInMode, sendPaneKeys, typeLine, serverUp,
   type CreateOpts, type OdinTarget, type TermSession,
 } from '../../../terminal/tmux.js'
 import { pageFrom, paneTranscript, readerFor } from '../../../terminal/transcriptFeed.js'
@@ -27,6 +27,8 @@ export type RavenToolsIo = {
   capture: (pane: string) => Promise<string | null>
   /** the screen without its dim text (the empty prompt's hint), for the checks before typing */
   capturePrompt: (pane: string) => Promise<string | null>
+  /** one read, both ways: the screen as capture gives it, and without its dim text for the state word (a prompt suggestion is no text typed) */
+  captureRead: (pane: string) => Promise<{ screen: string; undimmed: string } | null>
   typeLine: (pane: string, text: string) => Promise<void>
   /** tmux key names (Enter, Escape, Up) and single letters or digits, one at a time */
   paneKeys: (pane: string, keys: string[]) => Promise<void>
@@ -77,6 +79,7 @@ const real: RavenToolsIo = {
   resumePane: (o) => resumeOnThor({ ...o, ctx: { actor: 'raven', via: 'mcp' } }),
   capture: capturePane,
   capturePrompt: capturePaneUndimmed,
+  captureRead: capturePaneRead,
   typeLine,
   paneKeys: sendPaneKeys,
   killPane: killSession,

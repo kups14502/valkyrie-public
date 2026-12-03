@@ -263,6 +263,7 @@ const inbox = await import('../src/lib/inboxStore.ts')
 const hooks = await import('../src/lib/raven/hooks.ts')
 const tools = await import('../src/lib/raven/tools/index.ts')
 const ioMod = await import('../src/lib/raven/tools/io.ts')
+const tmuxMod = await import('../src/terminal/tmux.ts')
 const watch = await import('../src/lib/raven/tools/watch.ts')
 const sessionsMod = await import('../src/lib/raven/tools/sessions.ts')
 const outsideMod = await import('../src/lib/raven/tools/outside.ts')
@@ -392,6 +393,46 @@ const TITLED_DIALOG = [
   '',
 ].join('\n')
 const TITLED_GLUED_DIALOG = `${'─'.repeat(102)} Backup-Runbooks ─ Bash command\n\n   rm -rf build\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n${'─'.repeat(120)}\n`
+// a main terminal over ssh into thor, 120 columns, idle at an empty prompt for hours (2026-12-03, 7 to 9:37 AM). After 75
+// quiet minutes Claude Code puts its idle hint over the box, right-aligned and written out to the last column (2 spaces
+// after "tokens", measured on a test pane), so capture-pane -J can glue it to the rule under it, and that rule to the
+// prompt. The box was never found and the pane read "asking". The hint, the usage line and the footer are as on screen;
+// the folder is a neutral stand-in of the same length.
+const HINT_TEXT = 'new task? /clear to save 274.4k tokens'
+const HINT_ROW = `${' '.repeat(120 - 2 - HINT_TEXT.length)}${HINT_TEXT}  `
+const RULE120 = '─'.repeat(120)
+const USAGE_LINE = '  Opus 5.5 ~\\Northwind Traders Holdings LLC\\... | eff xhigh wk 97%'
+const AGENTS_LINE = '  ⏵⏵ bypass permissions on (shift+tab to cycle) · ← 5 agents'
+const HINT_ABOVE = ['● All three replies are drafted and waiting in Outlook.', '', '✻ Worked for 2m 4s · done 5:41 AM', '']
+const HINT_IDLE = [...HINT_ABOVE, `${HINT_ROW}${RULE120}> `, RULE120, USAGE_LINE, AGENTS_LINE, ''].join('\n')
+// the other ways the rows come back: the hint on a row of its own, glued to the rule only, a blank row and the hint glued
+// on together, and a padded prompt row glued to the rule under it with that rule glued to the usage line
+const HINT_IDLE_VARIANTS = [
+  [...HINT_ABOVE, HINT_ROW, `${RULE120}> `, RULE120, USAGE_LINE, AGENTS_LINE, ''],
+  [...HINT_ABOVE, `${HINT_ROW}${RULE120}`, '> ', RULE120, USAGE_LINE, AGENTS_LINE, ''],
+  [...HINT_ABOVE.slice(0, 3), `${' '.repeat(120)}${HINT_ROW}${RULE120}> `, `${RULE120}${USAGE_LINE}`, AGENTS_LINE, ''],
+  [...HINT_ABOVE, HINT_ROW, `${RULE120}> ${' '.repeat(118)}${RULE120}${USAGE_LINE}`, AGENTS_LINE, ''],
+  // any count: a short context, and a phone-width pane
+  [...HINT_ABOVE, `${' '.repeat(80)}new task? /clear to save 98k tokens  ${RULE120}> `, RULE120, USAGE_LINE, AGENTS_LINE, ''],
+  [...HINT_ABOVE, `  new task? /clear to save 1.2M tokens  ${'─'.repeat(42)}> `, '─'.repeat(42), '  Opus 5.5 ~\\...\\docs | wk 97%', '  ⏵⏵ bypass · ← 5 agents', ''],
+].map((l) => l.join('\n'))
+const HINT_TYPED = HINT_IDLE.replace(`${RULE120}> `, `${RULE120}> draft the reply`)
+// what reads asking under the same glued hint row: a permission prompt, a numbered menu, a question
+const HINT_DIALOGS = [
+  [`${HINT_ROW}${RULE120}`, ' Bash command', '', '   rm -rf build', '', ' Do you want to proceed?', ' ❯ 1. Yes', '   2. No', '', ' Esc to cancel · Tab to amend', ''],
+  [`${HINT_ROW}${RULE120}`, ' Select model', '', ' ❯ 1. Default (recommended)', '   2. Opus', '   3. Haiku', '', ' Enter to confirm · Esc to exit', ''],
+  [`${HINT_ROW}${RULE120}`, ' ☐ Reply', '', 'Which reply should go out?', '', '❯ 1. The short one', '     Two lines, no detail', '  2. The long one', '     Adds the timeline', '  3. Type something.', '', 'Enter to select · ↑/↓ to navigate · Esc to cancel', ''],
+].map((l) => [...HINT_ABOVE, ...l].join('\n'))
+// Claude Code's bypass-mode dialog as capture-pane read it over ssh into thor (a test pane, 2026-12-03)
+const BYPASS_DIALOG = [
+  RULE120, '  WARNING: Claude Code running in Bypass Permissions mode', '',
+  '  In Bypass Permissions mode, Claude Code will not ask for your approval before running potentially dangerous', '  commands.',
+  '  This mode should only be used in a sandboxed container/VM that has restricted internet access and can easily be', '  restored if damaged.', '',
+  '  By proceeding, you accept all responsibility for actions taken while running in Bypass Permissions mode.', '',
+  '  https://code.claude.com/docs/en/security', '', '  > No, exit', '    Yes, I accept', '', '  Enter to confirm · Esc to cancel', '',
+].join('\n')
+// a prompt suggestion: Claude Code draws it dim in the empty prompt (SGR 2 as capture-pane -e gives it, from a live pane)
+const GHOST = [...HINT_ABOVE, `\x1b[38;2;22;133;126m${RULE120}\x1b[39m> \x1b[2mRead only, change nothing: list new mail since 9:38 AM ET today\x1b[0m${' '.repeat(50)}`, RULE120, USAGE_LINE, AGENTS_LINE, ''].join('\n')
 
 const page = (key: string, after: string): TranscriptPage | null => {
   const t = transcripts.get(key)
@@ -455,10 +496,12 @@ const fakeIo = {
     transcripts.set(name, t)
     return name
   },
-  capture: async (p: string) => fakeCapture(p),
-  // the fake screens carry no colors: the read without dim text is the same read
-  capturePrompt: async (p: string) => fakeCapture(p),
+  capture: async (p: string) => { const s = await fakeCapture(p); return s === null ? null : tmuxMod.withoutEscapes(s) },
+  // most fake screens carry no colors, and then the read without dim text is the same read; GHOST carries some
+  capturePrompt: async (p: string) => { const s = await fakeCapture(p); return s === null ? null : tmuxMod.withoutDim(s) },
+  captureRead: async (p: string) => { const s = await fakeCapture(p); return s === null ? null : { screen: tmuxMod.withoutEscapes(s), undimmed: tmuxMod.withoutDim(s) } },
   typeLine: async (p: string, text: string) => { typed.push({ pane: p, text }) },
+  paneKeys: async () => {},
   killPane: async (p: string) => { killed.push(p); states.set(p, 'gone'); return true },
   paneInMode: async () => false,
   leaveMode: async () => { modeLeft += 1 },
@@ -1253,6 +1296,50 @@ agents.syncRoster()
     check('session_send: a titled pane at its glued empty prompt is typed into', !r.isError && typed.length === 4 && typed[3].pane === mainPane && typed[3].text === 'Draft the sign-in reply.', { r, typed })
     r = await call('session_screen', { session: mainPane })
     check('session_screen: the titled pane reads idle', !r.isError && r.json?.state === 'idle', r.json ?? r.text)
+    screensBy.set(mainPane, [IDLE])
+  }
+
+  // the idle hint row glued over an empty prompt: idle, and typed into; the usage line and "← 5 agents" under it say nothing
+  {
+    const v = outsideMod.screenVerdict(HINT_IDLE)
+    check('screenVerdict: the /clear hint glued to the prompt box reads idle', v.state === 'idle' && v.promptFound && v.promptEmpty && !v.background && !v.limit, v)
+    const variants = HINT_IDLE_VARIANTS.map((s) => outsideMod.screenVerdict(s).state)
+    check('screenVerdict: every way the hint row comes back reads idle', variants.every((s) => s === 'idle'), variants)
+    check('screenVerdict: text typed under the glued hint reads typed', outsideMod.screenVerdict(HINT_TYPED).state === 'typed')
+    const asks = [...HINT_DIALOGS, BYPASS_DIALOG].map((s) => outsideMod.screenVerdict(s).state)
+    check('screenVerdict: a permission prompt, a menu and a question under the glued hint still read asking', asks.every((s) => s === 'asking'), asks)
+    const titled = outsideMod.screenVerdict(HINT_IDLE.replace(`${RULE120}> `, `${'─'.repeat(98)} Backup-Runbooks ─> `))
+    check('screenVerdict: the hint glued to a titled rule reads idle', titled.state === 'idle', titled)
+    const limited = (above: string) => outsideMod.screenVerdict(['● You\'ve hit your weekly limit · resets Dec 5, 9am (America/New_York)', '', `${above}${RULE120}> `, RULE120, USAGE_LINE, AGENTS_LINE, ''].join('\n'))
+    const lim = [limited(HINT_ROW), limited('  new task? /clear to save 1.2M tokens  '), limited('   /clear274.4k tokens  ')]
+    check('screenVerdict: a limit line over the glued hint still reads limit, any width, dim words dropped', lim.every((x) => x.state === 'limit' && x.limit === 'weekly'), lim)
+    const t0 = typed.length
+    screensBy.set(mainPane, [HINT_DIALOGS[0]])
+    r = await call('session_send', { session: mainPane, text: 'Check the new mail.', watch: false })
+    check('session_send: refused at a permission prompt under the glued hint', r.isError && /not at Claude's prompt/.test(r.text) && typed.length === t0, r)
+    screensBy.set(mainPane, [HINT_IDLE])
+    r = await call('session_send', { session: mainPane, text: 'Check the new mail.', watch: false })
+    check('session_send: a pane idle under the glued hint is typed into', !r.isError && typed.length === t0 + 1 && typed.at(-1)?.text === 'Check the new mail.', { r, typed })
+    r = await call('session_screen', { session: mainPane })
+    check('session_screen: the pane under the glued hint reads idle', !r.isError && r.json?.state === 'idle', r.json ?? r.text)
+    screensBy.set(mainPane, [IDLE])
+  }
+
+  // a prompt suggestion (dim text in an empty prompt) is no text typed: idle on every read, and shown on the screen Raven gets
+  {
+    const plain = tmuxMod.withoutEscapes(GHOST)
+    check('screenVerdict: the plain read alone takes the suggestion for text', outsideMod.screenVerdict(plain).state === 'typed')
+    check('screenVerdict: with the read without dim text it is idle', outsideMod.screenVerdict(plain, tmuxMod.withoutDim(GHOST)).state === 'idle')
+    const t0 = typed.length
+    screensBy.set(mainPane, [GHOST])
+    r = await call('session_screen', { session: mainPane })
+    check('session_screen: a pane showing a prompt suggestion reads idle and shows it', !r.isError && r.json?.state === 'idle' && /> Read only, change nothing/.test(r.json?.screen ?? '') && !/\x1b/.test(r.json?.screen ?? ''), r.json ?? r.text)
+    const c = await sessionsMod.sessionCheck(mainPane)
+    check('sessionCheck: a pane showing a prompt suggestion reads idle', c.state === 'idle' && !c.screen, c)
+    r = await call('session_keys', { session: mainPane, keys: ['esc'] })
+    check('session_keys: the screen afterward reads idle under a suggestion', !r.isError && r.json?.state === 'idle', r.json ?? r.text)
+    r = await call('session_send', { session: mainPane, text: 'Check the new mail.', watch: false })
+    check('session_send: a pane showing a prompt suggestion is typed into', !r.isError && typed.length === t0 + 1 && typed.at(-1)?.text === 'Check the new mail.', { r, typed })
     screensBy.set(mainPane, [IDLE])
   }
 

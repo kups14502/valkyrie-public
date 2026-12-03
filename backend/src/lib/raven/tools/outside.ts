@@ -108,13 +108,18 @@ export function plainRules(screen: string): string {
   // [ \t], never \s: \s takes a newline, and the rule, the prompt line and the rule under it would read as one titled rule.
   // A titled rule as wide as the pane comes back from capture-pane -J glued to the prompt line under it
   // ("──── Backup-Runbooks ─> ", a pane on thor seen 2026-12-02): the name comes out there too, and paneLimitState
-  // splits the bare rule from the prompt as it does for an untitled one.
-  return screen.replace(/^([ \t]*─{8,})[ \t]+[^─\n]{1,80}?[ \t]+(─+)(?=[ \t]*$|[❯>])/gm, (_m, a: string, b: string) => `${a}${'─'.repeat(Math.max(8, b.length))}`)
+  // splits the bare rule from the prompt as it does for an untitled one. The rule need not start its line: a full-width
+  // row over it (the idle hint "new task? /clear to save 274.4k tokens", 2026-12-03) can be glued on in front.
+  return screen.replace(/(─{8,})[ \t]+[^─\n]{1,80}?[ \t]+(─+)(?=[ \t]*$|[❯>])/gm, (_m, a: string, b: string) => `${a}${'─'.repeat(Math.max(8, b.length))}`)
 }
 
-export function screenVerdict(screen: string | null | undefined): ScreenVerdict {
+/**
+ * undimmed: the same read without its dim text (tmux.ts capturePaneRead), when there is one. The prompt is judged from
+ * it, so a prompt suggestion (dim text in an empty prompt) reads idle, not typed; the spinner and the footer from the screen.
+ */
+export function screenVerdict(screen: string | null | undefined, undimmed?: string | null): ScreenVerdict {
   if (!screen) return { state: 'unknown', promptFound: false, promptEmpty: false, limit: null, armed: false, background: false }
-  const v = paneLimitState(plainRules(screen))
+  const v = paneLimitState(plainRules(undimmed ?? screen))
   const busy = screenBusy(screen)
   const background = screenWaiting(screen)
   const base = { promptFound: v.promptFound, promptEmpty: v.promptEmpty, limit: v.limit, armed: v.armed, background }

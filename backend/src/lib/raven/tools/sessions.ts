@@ -706,6 +706,7 @@ export async function sessionCheck(session: string): Promise<SessionCheck> {
   const r = await resolve(session, await io.listPanes(), true)
   if (r.kind === 'main') return { label: r.target.label, sessionId: '', where: 'no main terminal open', host: 'thor', alive: false, state: 'ended' }
   let screen: string | null = null
+  let undimmed: string | null = null
   let page: Awaited<ReturnType<typeof io.paneTranscript>> = null
   let base: Omit<SessionCheck, 'state' | 'alive'>
   let alive = true
@@ -713,7 +714,7 @@ export async function sessionCheck(session: string): Promise<SessionCheck> {
     const p = r.pane
     base = { label: p.label, sessionId: p.sessionId, where: `pane ${p.name}`, host: p.host === 'odin' ? 'odin' : 'thor' }
     alive = !p.dead
-    if (alive) screen = await io.capture(p.name)
+    if (alive) ({ screen, undimmed } = (await io.captureRead(p.name)) ?? { screen: null, undimmed: null })
     page = await io.paneTranscript(p.name, '').catch(() => null)
   } else {
     const o = await findOutside(r.sessionId)
@@ -730,7 +731,7 @@ export async function sessionCheck(session: string): Promise<SessionCheck> {
     ...(prompt ? { lastPrompt: clip(prompt.text!.trim(), 300) } : {}),
   }
   if (!alive) return { ...base, alive, state: 'ended', ...told }
-  const v = screenVerdict(screen)
+  const v = screenVerdict(screen, undimmed)
   const show = v.state === 'asking' || v.state === 'limit' || v.state === 'typed' || v.state === 'unknown'
   return {
     ...base, alive, state: v.state, ...(v.limit ? { limit: v.limit } : {}), ...(v.armed ? { armed: true } : {}), ...(v.background ? { background: true } : {}),
@@ -1138,10 +1139,11 @@ export function registerSessionTools(server: McpServer, ctx: RavenToolCtx): void
     const r = await resolve(a.session, await io.listPanes(), true)
     if (r.kind === 'main') return `${r.target.label} has no main terminal open yet.`
     let screen: string | null
+    let undimmed: string | null = null
     let label: string
     let where: string
     if (r.kind === 'pane') {
-      screen = await io.capture(r.pane.name)
+      ({ screen, undimmed } = (await io.captureRead(r.pane.name)) ?? { screen: null, undimmed: null })
       label = r.pane.label
       where = `pane ${r.pane.name}`
     } else {
@@ -1153,7 +1155,7 @@ export function registerSessionTools(server: McpServer, ctx: RavenToolCtx): void
       screen = await outsideIo.screen(o)
     }
     if (!screen) throw new RavenToolError(`${label}: its screen could not be read`)
-    const v = screenVerdict(screen)
+    const v = screenVerdict(screen, undimmed)
     return { session: label, in: where, state: v.state, limit: v.limit ?? undefined, armed: v.armed || undefined, background: v.background || undefined, screen: screenTail(screen, a.lines ?? 45) }
   }))
 
@@ -1169,6 +1171,7 @@ export function registerSessionTools(server: McpServer, ctx: RavenToolCtx): void
     const r = await resolve(a.session, await io.listPanes(), true)
     if (r.kind === 'main') return `${r.target.label} has no main terminal open yet.`
     let after: string | null
+    let afterUndimmed: string | null = null
     let label: string
     if (r.kind === 'pane') {
       const p = r.pane
@@ -1181,7 +1184,7 @@ export function registerSessionTools(server: McpServer, ctx: RavenToolCtx): void
       }
       noteRavenTouched(p.sessionId)
       await io.sleep(KEY_WAIT_MS)
-      after = await io.capture(p.name)
+      ;({ screen: after, undimmed: afterUndimmed } = (await io.captureRead(p.name)) ?? { screen: null, undimmed: null })
     } else {
       const o = await outsideFor(r.sessionId, r.title)
       label = outsideLabel(o)
@@ -1195,7 +1198,7 @@ export function registerSessionTools(server: McpServer, ctx: RavenToolCtx): void
       after = await outsideIo.screen(o).catch(() => null)
     }
     ctx.acted()
-    const v = screenVerdict(after)
+    const v = screenVerdict(after, afterUndimmed)
     return { session: label, pressed: keys, state: v.state, screen: after ? screenTail(after, 25) : '(could not read it afterward)' }
   }))
 

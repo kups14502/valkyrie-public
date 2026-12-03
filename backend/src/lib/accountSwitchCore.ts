@@ -421,7 +421,27 @@ const ARMED_RE = /Usage limit reached · continuing (?:automatically|shortly)|^\
 // rest of the message, the spinner's summary, the armed banner, and the
 // right-aligned hints Claude Code prints over the input box ("Ctrl+Y to paste
 // deleted text", "tmux detected · scroll with PgUp/PgDn").
-const TAIL_SKIP_RE = /^(?:\s*$|\s*[✻✶✳✢✽·*] |\s*Continuing automatically|\s*● Usage limit reached|\s*⎿\s*$|\s{20,}\S)/
+// The idle hint ("new task? /clear to save 274.4k tokens") is one of those
+// right-aligned hints, named here for a pane too narrow for 20 spaces before
+// it. Its words around /clear are dim, so a read without dim text has
+// "/clear274.4k tokens".
+const TAIL_SKIP_RE = /^(?:\s*$|\s*[✻✶✳✢✽·*] |\s*Continuing automatically|\s*● Usage limit reached|\s*⎿\s*$|\s{20,}\S|\s*(?:new task\? )?\/clear(?: to save )?\S+ tokens\s*$)/
+
+// capture-pane -J joins a row as wide as the pane to the row under it. Over
+// ssh into thor (ConPTY) that is any row Claude Code wrote out to the last
+// column, padded ones too: the rule over the input box comes back glued to
+// the prompt line, a padded prompt line to the rule under it, and the idle
+// hint row over the box ("new task? /clear to save 274.4k tokens", right-
+// aligned and padded to the pane's width) to the rule under it. That last one
+// hid the prompt box of an idle pane for hours on 2026-12-03, and the pane
+// read as asking. Every rule run comes out onto a line of its own, except one
+// drawn into a box (╭───╮, ├───┤), whose corners are box-drawing characters.
+const GLUED_BEFORE_RULE_RE = /(?<=[^\s─-╿][ \t]*)(?=─{8,})/g
+const GLUED_AFTER_RULE_RE = /(─{8,})[ \t]*(?=[^\s─-╿])/g
+
+export function unglueRules(line: string): string[] {
+  return line.replace(GLUED_BEFORE_RULE_RE, '\n').replace(GLUED_AFTER_RULE_RE, '$1\n').split('\n')
+}
 
 // The decision to type into a pane is made from its screen alone, and only
 // says yes when all of these hold:
@@ -432,10 +452,7 @@ const TAIL_SKIP_RE = /^(?:\s*$|\s*[✻✶✳✢✽·*] |\s*Continuing automatica
 //      prompt, or the last message above the prompt is the limit line.
 export function paneLimitState(screen: string): PaneVerdict {
   const lines = String(screen ?? '').replace(/\r/g, '').split('\n')
-    // capture-pane -J joins a line as wide as the pane to the next one, so a
-    // full-width rule comes back glued to the prompt line under it (or a full
-    // prompt line to the rule): split them apart again
-    .flatMap((l) => l.replace(/^(\s*─{8,})\s*(?=[^─\s])/, '$1\n').replace(/^(\s*[❯>].*?[^─\s])\s*(─{8,}\s*)$/, '$1\n$2').split('\n'))
+    .flatMap(unglueRules)
     .map((l) => l.replace(/\s+$/, ''))
   const no = (why: string, extra: Partial<PaneVerdict> = {}): PaneVerdict => ({
     limit: null, armed: false, promptFound: false, promptEmpty: false, nudge: false, why, ...extra,
