@@ -19,6 +19,7 @@ import {
   replyMetaTitle, searchRaven, sendRaven, stopRaven, type MailDraft, type Proposal, type RavenAgent, type RavenFeed, type RavenMsg, type RavenPage, type RavenSessionCopy, type Ref,
 } from '../../lib/ravenApi'
 import { NeedsList } from './RavenNeeds'
+import { RavenUsage } from './RavenUsage'
 import './messages.css'
 
 // The Raven tab (/m/raven; the file keeps its old name, Messages): one
@@ -31,7 +32,7 @@ import './messages.css'
 // sessions, agents, feeds); the button at the header's right end hides or shows it there, and on a narrow
 // screen (a phone) opens the same list as a drawer over the thread. Needs you (RavenNeeds.tsx), what waits on him,
 // sits at the top of that column; wherever the column is not showing, the header's "Needs you" button opens it as a
-// sheet over the thread instead. Old links
+// sheet over the thread instead. The header also carries a one-line usage strip (RavenUsage.tsx). Old links
 // (/m/messages, ?c=<channel>) land here; ?compose=1 focuses the box. What he has typed, dictated or attached and
 // not sent is the thread's draft (kit/ravenDraft.ts): kept on this device across tab switches, reloads and
 // restarts, cleared only by the send.
@@ -612,6 +613,8 @@ export default function Messages({ active }: ScreenProps) {
           <h2>Raven</h2>
           {/* a narrow header keeps the first word while Raven works; the live line at the end of the thread has the model and effort */}
           <span className="rv-status" data-state={page?.status} data-busy={busy || undefined} title={status || undefined}>{failed ? 'not answering' : busy && !wide ? status.split(' · ')[0] : status}</span>
+          {/* the account thor is on and its 5-hour and week windows (RavenUsage.tsx); a press opens AI > Usage */}
+          <RavenUsage />
           {busy && <Button kind="link" className="rv-stop" disabled={stop.isPending} onPress={() => stop.mutate()}>Stop</Button>}
           {!docked && (
             <Press

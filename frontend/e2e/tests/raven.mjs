@@ -42,6 +42,11 @@
 //   photo      a thumbnail opens the picture full size in the app, not as a page; the X (44 px, top-right), a tap on the
 //              dark, Escape and a swipe down close it; a tap on the picture or a short drag does not; in the desktop app
 //              it starts under the strip (phone, ipad, desktop, app)
+//   usage      the header's usage strip (src/v2/screens/RavenUsage.tsx) over a fake /api/ai-usage and /api/account-switch:
+//              the account thor is on with its 5h and week numbers, bars and resets, in the row beside the status on a
+//              wide screen and on its own line under it on a phone, never over another header item; the switcher
+//              moving thor to another account moves the strip (85% in the alert color); a tap opens AI > Usage,
+//              whose "thor is on" card reads the same account and numbers (phone, ipad, desktop)
 //   needs      Needs you (src/v2/screens/RavenNeeds.tsx): docked at the top of the right column on a wide screen, a
 //              "Needs you" button with its count opening a sheet on a narrow one; rows in the backend's order, each its
 //              line and a grey line (area, age, due in ET, overdue in red: acc2), wrapping inside the screen; a tap
@@ -476,6 +481,55 @@ function sheetSnap() {
     wait: document.querySelector('.rv-q-wait')?.textContent ?? '',
     reply: document.querySelector('.rv-q-reply .rv-md')?.innerText ?? '',
     meta: document.querySelector('.rv-q-reply .rv-meta')?.textContent ?? '',
+  }
+}
+
+/** GET /api/ai-usage with two accounts (generic names: this repo is public); `pct` holds each id's [5h, week]. */
+function usageBody(pct) {
+  const now = Date.now()
+  const b = { tokens: 0, costUSD: 0, messages: 0 }
+  const acct = (id, label, [five, week], fiveIn, weekIn) => ({
+    id, kind: 'claude', label, email: `${id}@example.invalid`, subscription: 'max', byModel: {}, session: null, today: b, last7d: b, last30d: b,
+    quota: { sessionPct: five, weeklyPct: week, sessionResetsAt: iso(now + fiveIn), weeklyResetsAt: iso(now + weekIn), status: 'allowed' }, authError: null,
+  })
+  return {
+    claude: { today: b, last7d: b, last30d: b, byModel: {}, session: null, quota: null },
+    aiClients: [acct('acct-a', 'Account A', pct['acct-a'], 130 * MIN, 2 * 24 * 60 * MIN), acct('acct-b', 'Account B', pct['acct-b'], 250 * MIN, 5 * 24 * 60 * MIN)],
+    updatedAt: iso(now),
+  }
+}
+
+/** The header's usage strip as the eye sees it. */
+function usageSnap() {
+  const head = document.querySelector('.rv-head')
+  const el = head?.querySelector(':scope > .rv-use')
+  if (!head || !el) return null
+  const vis = (e) => !!e && getComputedStyle(e).display !== 'none' && e.getBoundingClientRect().width > 0
+  const r = el.getBoundingClientRect()
+  const hr = head.getBoundingClientRect()
+  const others = Array.from(head.children).filter((c) => c !== el && getComputedStyle(c).position !== 'absolute')
+  const hit = others.filter((c) => {
+    const k = c.getBoundingClientRect()
+    return k.width > 0 && k.left < r.right - 0.5 && k.right > r.left + 0.5 && k.top < r.bottom - 0.5 && k.bottom > r.top + 0.5
+  }).map((c) => c.className)
+  const st = head.querySelector('.rv-status')?.getBoundingClientRect()
+  const acct = el.querySelector(':scope > .rv-use-acct')
+  return {
+    acct: acct?.textContent ?? null,
+    cut: acct ? acct.scrollWidth > acct.clientWidth + 1 : true,
+    fit: el.dataset.fit ?? null,
+    own: el.hasAttribute('data-own'),
+    wins: Array.from(el.querySelectorAll(':scope > .rv-use-w')).map((w) => ({
+      k: Array.from(w.querySelectorAll('.rv-use-k > span')).filter(vis).map((x) => x.textContent).join(''),
+      pct: w.querySelector(':scope > b')?.textContent ?? null,
+      bar: vis(w.querySelector(':scope > .rv-use-bar')),
+      at: vis(w.querySelector(':scope > .rv-use-at')) ? w.querySelector(':scope > .rv-use-at').textContent : null,
+      high: w.hasAttribute('data-high'),
+    })),
+    hit,
+    inside: r.left >= hr.left - 0.5 && r.right <= hr.right + 0.5,
+    below: !!st && r.top >= st.bottom - 1,
+    beside: !!st && Math.abs((r.top + r.bottom) / 2 - (st.top + st.bottom) / 2) < 4 && r.left >= st.right - 0.5,
   }
 }
 
@@ -2240,6 +2294,56 @@ export function ravenTests() {
           await page.tap({ sel: '.rv-compose textarea' }, { wait: 40_000 })
           await until(page, () => !document.querySelector('.rv-needs-sheet'), 'a tap outside did not close the sheet')
         }
+      },
+    })
+  }
+
+  // the header's usage strip follows the account switcher, fits every screen and opens AI > Usage
+  for (const device of ['phone', 'ipad', 'desktop']) {
+    tests.push({
+      name: `raven:usage:${device}`,
+      group: 'raven',
+      device,
+      timeout: 240_000,
+      async run(t) {
+        const page = await t.page()
+        ravenBackend(page)
+        const pct = { 'acct-a': [41, 62], 'acct-b': [7, 88] }
+        const sw = { thor: { id: 'acct-a', label: 'Account A' } }
+        page.mock('/api/ai-usage', () => ok(usageBody(pct)))
+        page.mock('/api/account-switch', () => ok({ hosts: [{ host: 'thor', active: sw.thor, adopted: true }, { host: 'odin', active: { id: 'acct-b', label: 'Account B' }, adopted: true }] }))
+        await page.goto(ROUTE)
+        await threadUp(page)
+        await until(page, () => /Account A/.test(document.querySelector('.rv-head > .rv-use')?.textContent ?? ''), 'no usage strip with the account thor is on')
+        const s = await page.eval(usageSnap)
+        t.check(s.acct === 'Account A' && !s.cut, `the strip's account reads ${JSON.stringify([s.acct, s.cut])}`)
+        t.check(JSON.stringify(s.wins.map((w) => [w.pct, w.high])) === JSON.stringify([['41%', false], ['62%', false]]), `the strip's windows read ${JSON.stringify(s.wins)}`)
+        t.check(s.inside && !s.hit.length, `the strip is outside the header or over ${JSON.stringify(s.hit)}`)
+        if (device === 'phone') {
+          t.check(s.own && s.below, `phone: the strip is not on its own line under the status: ${JSON.stringify(s)}`)
+        } else {
+          t.check(s.own ? s.below : s.beside, `the strip is neither beside the status nor under it: ${JSON.stringify(s)}`)
+        }
+        if (device === 'desktop') {
+          // a 1600 px window has the room for the whole strip in the row: both bars and both resets
+          const at = /^([A-Z][a-z]{2} \d{1,2} )?\d{1,2}(:\d\d)? (AM|PM)$/
+          t.check(!s.own && s.fit === 'full' && s.wins.every((w) => w.bar && at.test(w.at ?? '')), `desktop: the strip is not whole in the row: ${JSON.stringify(s)}`)
+          t.check(JSON.stringify(s.wins.map((w) => w.k)) === JSON.stringify(['5h', 'week']), `desktop: the windows are named ${JSON.stringify(s.wins.map((w) => w.k))}`)
+          t.check(/^[A-Z][a-z]{2} \d{1,2} /.test(s.wins[1].at ?? ''), `desktop: the week's reset has no date: ${s.wins[1].at}`)
+        }
+        await fits(t, page, `${ROUTE} usage @${device}`)
+        await t.shot(page, 'usage')
+        // the switcher moves thor to Account B: the strip follows on its next read (every 15 s)
+        sw.thor = { id: 'acct-b', label: 'Account B' }
+        await until(page, () => /Account B/.test(document.querySelector('.rv-head > .rv-use > .rv-use-acct')?.textContent ?? ''), 'the strip did not follow the switch to Account B')
+        const b = await page.eval(usageSnap)
+        t.check(JSON.stringify(b.wins.map((w) => [w.pct, w.high])) === JSON.stringify([['7%', false], ['88%', true]]), `after the switch the windows read ${JSON.stringify(b.wins)} (88% in the alert color)`)
+        t.check(b.inside && !b.hit.length, `after the switch the strip is outside the header or over ${JSON.stringify(b.hit)}`)
+        // a tap opens AI > Usage, whose card names the same account with the same numbers
+        await page.tap({ sel: '.rv-head > .rv-use' }, { wait: 40_000 })
+        await until(page, () => location.pathname === '/m/ai/usage' && /Account B/.test(document.querySelector('.vc-u-top .vc-acct')?.textContent ?? ''), 'the strip did not open AI > Usage on Account B')
+        const card = await page.eval(() => Array.from(document.querySelectorAll('.vc-u-top .vc-u-meter > b')).map((x) => x.textContent))
+        t.check(JSON.stringify(card) === JSON.stringify(['7%', '88%']), `AI > Usage reads ${JSON.stringify(card)}, the strip read 7% and 88%`)
       },
     })
   }

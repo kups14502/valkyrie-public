@@ -1,0 +1,52 @@
+/* The Raven header's usage strip (RavenUsage.tsx): one line between the status and Stop. The account in the text
+   color, each window's number lit like the header's other numbers, a thin ruler bar, its reset faint. data-fit is
+   set from the room the header row has left: mid drops the resets, tight drops the bars too and shortens "week" to
+   "wk". data-own puts it on its own line under the row (a phone). At 85% a window turns the alert color, as on
+   AI > Usage. The visibility rules are child selectors so they never reach the hidden ruler's copies. */
+
+.rv-use {
+  position: relative;
+  flex: 0 1 auto;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 30px;
+  padding: 0 2px;
+  font-size: 11px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--dim);
+  background: transparent;
+  transition: color .15s, transform .12s var(--ease);
+}
+.rv-use::after { content: ''; position: absolute; inset: -5px -4px; }
+.rv-use[data-pressed] { transform: scale(.97); }
+.rv-use[data-old] { opacity: .55; }
+.rv-use-acct { flex: 0 1 auto; min-width: 3ch; overflow: hidden; text-overflow: ellipsis; font-weight: 600; color: var(--text); }
+.rv-use-w { flex: none; display: inline-flex; align-items: center; gap: 5px; }
+.rv-use-w b { font-size: 12px; font-weight: 700; color: var(--ink-hi); text-shadow: var(--num-glow); }
+.rv-use-w b small { margin-left: 1px; font-size: 9.5px; font-weight: 500; color: var(--dim); }
+.rv-use-w[data-high] b { color: var(--acc2); text-shadow: 0 0 10px color-mix(in srgb, var(--acc2) 55%, transparent); }
+.rv-use-bar.vl-bar { flex: none; width: 38px; min-width: 0; height: 10px; }
+.rv-use-at { color: var(--faint); }
+
+.rv-use > .rv-use-w .rv-use-short,
+.rv-use[data-fit='mid'] > .rv-use-w > .rv-use-at,
+.rv-use[data-fit='tight'] > .rv-use-w > :is(.rv-use-at, .rv-use-bar),
+.rv-use[data-fit='tight'] > .rv-use-w .rv-use-long { display: none; }
+.rv-use[data-fit='tight'] > .rv-use-w .rv-use-short { display: inline; }
+
+/* its own line under the header row: first in line with the status, a little shorter than the row */
+.rv-use[data-own] { order: 9; flex: 1 0 100%; min-height: 24px; justify-content: flex-start; }
+.rv-use[data-own]::after { inset: -4px -4px; }
+.rv-head:has(> .rv-use[data-own]) { flex-wrap: wrap; padding-bottom: 6px; }
+
+/* every part at its natural width, for RavenUsage's place(); never seen, never in the way */
+.rv-use-clip { position: absolute; left: 0; top: 0; width: 0; height: 0; overflow: hidden; visibility: hidden; pointer-events: none; }
+.rv-use-ruler { display: block; width: max-content; }
+.rv-use-ruler > * { display: inline-flex; }
+
+@media (hover: hover) and (pointer: fine) { .rv-use:hover, .rv-use:hover .rv-use-acct { color: var(--fg); } }
+@media (pointer: coarse) { .rv-use:not([data-own])::after { inset: -8px -4px; } }
