@@ -5,6 +5,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { z } from 'zod'
 import { nyToday } from '../../tasksStore.js'
 import type { RavenToolCtx } from '../types.js'
+import { addVaultRule } from '../vaultMemory.js'
 import { filesUrl, thorGet } from './thorfiles.js'
 import { clip, et, needBrendon, RavenToolError, toolRun } from './util.js'
 
@@ -13,7 +14,8 @@ import { clip, et, needBrendon, RavenToolError, toolRun } from './util.js'
 // notes are there. When thor does not answer (off, asleep), they read odin's
 // read-only copy instead (refreshed nightly, VAULT_DIR) and say so. A new note
 // is written on thor (POST /vault/note); when thor does not answer, nothing is
-// written and nothing is queued.
+// written and nothing is queued. vault_rule adds one line to Raven's rules
+// note through thor (lib/raven/vaultMemory.ts).
 //
 // The area folders are read at run time, never named here.
 
@@ -263,6 +265,22 @@ export function registerVaultTools(server: McpServer, ctx: RavenToolCtx): void {
     })))
     const today = nyToday()
     return { notes: out, more: withTime.length > RECENT_MAX || undefined, source: copyNote(live.why), note: out.some((n) => n.date === today) ? undefined : 'nothing from today in the copy' }
+  }))
+
+  server.registerTool('vault_rule', {
+    description: 'Record one correction or standing rule Brendon gave you in your rules note (35-Raven/Raven Rules in his vault) now, so you and his '
+      + 'Claude terminals follow it from the next run on. Use it when he tells you to remember a rule, or corrects you ("don\'t do X", "always Y"). '
+      + 'rule: one imperative line, with no client details it does not need. scope: all (how anyone works or writes for him, no client named), '
+      + 'personal, server, a work area key (that area only), or raven (only your own tools and thread). A rule that names a client is moved to '
+      + "that client's area. Fails, with nothing queued, when thor does not answer. Only when Brendon's message asks.",
+    inputSchema: { rule: z.string().min(4).max(400), scope: z.string().max(24).optional() },
+  }, (a) => toolRun(async () => {
+    needBrendon(ctx, 'Recording a rule')
+    const r = await addVaultRule(a.rule, a.scope ?? 'all')
+    if (!r.ok) throw new RavenToolError(`${r.why}, so the rule was not recorded. Nothing is queued: tell him, or try again later.`)
+    ctx.acted()
+    if (!r.added.length) return { recorded: false, note: 'that rule is in the note already' }
+    return { recorded: r.added.map((x) => `[${x.scope}] ${x.text}`), note: 'in 35-Raven/Raven Rules now; every run reads it from the next one on' }
   }))
 
   server.registerTool('vault_note', {

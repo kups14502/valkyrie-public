@@ -26,6 +26,7 @@ import {
 import { chooseRoute, needsRouter, ravenSettings, type Route } from './settings.js'
 import { ravenPush } from './push.js'
 import { needsSnapshot, ravenSnapshot, startRavenTools } from './tools/index.js'
+import { noteRavenTurn, startVaultMemory, vaultContext, wakingText } from './vaultMemory.js'
 import {
   RAVEN_CHANNEL, RAVEN_ID, RAVEN_NAME, type RavenEffort, type RavenMeta, type RavenNotice, type RavenSessionCopy, type RavenTier, type RavenToolCtx, type RavenToolGroup,
 } from './types.js'
@@ -471,6 +472,10 @@ async function runOnce(): Promise<boolean> {
   } finally {
     current = null
     setState({ status: 'idle', statusNote: '', tier: null, model: null, effort: null, lastRunAt: nowIso() })
+    // his conversation goes into the vault once the thread is quiet (lib/raven/vaultMemory.ts)
+    if (fromBrendon) {
+      try { noteRavenTurn() } catch (e) { console.error('[raven] vault write-back:', (e as Error).message) }
+    }
   }
   return openEvents(RAVEN_ID).length > 0
 }
@@ -906,7 +911,9 @@ const SESSIONS_NOW = 'He has not seen what the watched sessions wrote: only you 
   + 'One of his you reopened (session_recover) whose answer settles what he asked: session_stop it too (it stays not done) and tell him the answer.'
 
 async function buildPrompt(events: AgentEvent[], fromBrendon: boolean, mustAnswer = false): Promise<{ system: string; prompt: string }> {
-  const system = ravenBrief({ features: features.filter((f) => f.tools).map((f) => f.id) })
+  // his writing rules and Raven's rules note, and the vault notes of what woke it names (lib/raven/vaultMemory.ts)
+  const [snapshot, vault] = await Promise.all([ravenLiveSnapshot(), vaultContext(wakingText(events))])
+  const system = [ravenBrief({ features: features.filter((f) => f.tools).map((f) => f.id) }), vault.system].filter(Boolean).join('\n\n')
   const cuts = sessionCuts(events)
   const sessions = events.some(isSessionEvent)
   const tends = events.some(isTendEvent)
@@ -915,12 +922,13 @@ async function buildPrompt(events: AgentEvent[], fromBrendon: boolean, mustAnswe
     `Now: ${nyNowLine()}.`,
     '## What woke you',
     events.map((e) => renderEvent(e, cuts.get(e.id) ?? 0)).join('\n'),
+    ...(vault.prompt ? [vault.prompt] : []),
     '## Your notebook',
     ravenNotebook().trim() || '(empty. Start one with notebook_set once you learn something worth keeping.)',
     `## The thread, last ${HISTORY} messages, oldest first`,
     renderThread(),
     '## Live snapshot',
-    await ravenLiveSnapshot(),
+    snapshot,
     '## Now',
     fromBrendon
       ? 'Do what he asked with your tools, then give your reply to him as your final answer. He wrote to you: you always answer him, '
@@ -970,6 +978,7 @@ export function startRaven(feats: RavenFeature[] = []): void {
   setRavenWaker((kind, payload) => queueRavenEvent(kind, payload, Number(payload.hop) || 0))
   onBriefWritten(postBrief)
   try { startRavenTools() } catch (e) { console.error('[raven] tools:', (e as Error).message) }
+  try { startVaultMemory({ busy: ravenBusy }) } catch (e) { console.error('[raven] vault memory:', (e as Error).message) }
 
   const prune = setInterval(() => {
     try { pruneRavenFiles() } catch (e) { console.error('[raven] prune:', (e as Error).message) }

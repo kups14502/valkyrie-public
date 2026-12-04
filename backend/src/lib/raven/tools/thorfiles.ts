@@ -23,16 +23,30 @@ export type ThorAnswer<T> = { ok: true; body: T } | { ok: false; why: string }
  * comes back as { ok: false }, so the vault can fall back to odin's copy.
  */
 export async function thorGet<T>(route: string, params: Record<string, string | number | boolean | undefined>, timeoutMs = 25_000): Promise<ThorAnswer<T>> {
-  const token = process.env.PROJECT_FILES_TOKEN || ''
-  if (!token) return { ok: false, why: "thor's file service is not set up on odin (PROJECT_FILES_TOKEN)" }
   const q = new URLSearchParams()
   for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== '' && v !== false) q.set(k, v === true ? '1' : String(v))
+  return thorCall<T>(`${route}?${q}`, undefined, timeoutMs)
+}
+
+/** A POST of JSON on thor's file service: the same answers as thorGet. */
+export function thorPost<T>(route: string, payload: unknown, timeoutMs = 25_000): Promise<ThorAnswer<T>> {
+  return thorCall<T>(route, JSON.stringify(payload ?? {}), timeoutMs)
+}
+
+async function thorCall<T>(route: string, json: string | undefined, timeoutMs: number): Promise<ThorAnswer<T>> {
+  const token = process.env.PROJECT_FILES_TOKEN || ''
+  if (!token) return { ok: false, why: "thor's file service is not set up on odin (PROJECT_FILES_TOKEN)" }
   const ac = new AbortController()
   const timer = setTimeout(() => ac.abort(), timeoutMs)
   let status = 0
   let body: unknown = null
   try {
-    const r = await fetch(`${filesUrl()}${route}?${q}`, { headers: { Authorization: `Bearer ${token}` }, signal: ac.signal })
+    const r = await fetch(`${filesUrl()}${route}`, {
+      method: json === undefined ? 'GET' : 'POST',
+      headers: { Authorization: `Bearer ${token}`, ...(json === undefined ? {} : { 'content-type': 'application/json' }) },
+      body: json,
+      signal: ac.signal,
+    })
     status = r.status
     body = await r.json().catch(() => null)
   } catch (e) {
