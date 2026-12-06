@@ -61,8 +61,8 @@ export function RavenScheduleRow() {
         <span className="st-row-icon st-row-glyph" aria-hidden><Moon size={14} strokeWidth={1.7} className={on ? 'vl-icon' : 'vl-icon vl-icon-dim'} /></span>
         <span className="st-row-label">Raven schedule</span>
         <span className="st-row-value vl-ellipsis" title={v ? scheduleLine(v) : undefined}>
-          {v ? scheduleLine(v) : <span style={{ color: q.isError ? 'var(--acc2)' : 'var(--dim)' }}>{q.isError ? 'Unreachable' : 'Checking'}</span>}
-          {v?.next && on && <span className="st-row-sub"> · next {v.next.label}</span>}
+          {/* short enough for the narrow left column; the whole line is its tooltip, the times are under Edit */}
+          {v ? (on ? <>On<span className="st-row-sub"> · next {v.next ? clock12(v.next.at) : 'none'}</span></> : 'Off') : <span style={{ color: q.isError ? 'var(--acc2)' : 'var(--dim)' }}>{q.isError ? 'Unreachable' : 'Checking'}</span>}
         </span>
         <Press className="vl-link vl-hit st-row-act" disabled={!v} aria-expanded={open} onPress={() => setOpen((x) => !x)}>{open ? 'Done' : 'Edit'}</Press>
         <Press className="vl-link vl-hit st-row-act" data-lit={!on || undefined} disabled={!v || busy}
@@ -125,8 +125,10 @@ function ScheduleEdit({ v, busy, save }: { v: RavenScheduleView; busy: boolean; 
       <p className="st-warn">
         All times New York. Raven starts jobs only in <b>{v.targets.join(' or ')}</b> on thor: never your employer&apos;s work, never money,
         nothing sent out. An empty time removes that wake.
-        {' '}<Press className="vl-link vl-hit" disabled={busy} onPress={() => void save({ reset: true }, 'Raven schedule reset')}>Reset to defaults</Press>
       </p>
+      <div className="st-sched-foot">
+        <Press className="vl-link vl-hit" disabled={busy} onPress={() => void save({ reset: true }, 'Raven schedule reset')}>Reset to defaults</Press>
+      </div>
       {v.recent.length > 0 && (
         <ul className="st-devs st-sched-log" aria-label="What Raven's jobs did lately">
           {v.recent.map((e) => (
