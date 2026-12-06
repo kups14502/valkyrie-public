@@ -66,13 +66,14 @@ export function extractJson(text: string): unknown | null {
 
 type Cred = { id: string; env: Record<string, string> }
 
-/** What to try: pool tokens by room, then the profiles (the configured one first). */
-function creds(scratch: string): Cred[] {
+/** What to try: pool tokens by room, then the profiles (the configured one first). poolOnly: the pool tokens alone. */
+function creds(scratch: string, poolOnly = false): Cred[] {
   const pool = poolTokensByRoom().map((t): Cred => ({
     id: `${t.id} (pool)`,
     // a config dir of its own, so the token run never touches a profile's files
     env: { CLAUDE_CODE_OAUTH_TOKEN: t.token, CLAUDE_CONFIG_DIR: path.join(scratch, 'cfg') },
   }))
+  if (poolOnly) return pool.slice(0, 3)
   const want = process.env.ASSIST_CLAUDE_ACCOUNT || process.env.MEALS_CLAUDE_ACCOUNT
   const first = CLAUDE_ACCOUNTS.find((a) => a.id === want) ?? CLAUDE_ACCOUNTS[0]
   const profiles = [first, ...CLAUDE_ACCOUNTS.filter((a) => a !== first)].filter(Boolean)
@@ -112,10 +113,13 @@ const costOf = (out: string | undefined): number | null => {
 
 // a failed execFile: what it printed, never its message (the whole command line, prompt included);
 // anything else (an is_error answer, an empty one): the message
-const said = (e: { stdout?: string; stderr?: string; code?: unknown; signal?: unknown; message: string }) =>
-  e.stdout !== undefined || e.stderr !== undefined
-    ? [e.stdout, e.stderr].filter(Boolean).join('\n').slice(0, 1500) || `the CLI exited (${String(e.code ?? e.signal ?? 'no output')})`
-    : e.message.slice(0, 1500)
+// (the CLI's JSON envelope puts its own message in result, after the usage numbers: it goes first, so a cut keeps it)
+const said = (e: { stdout?: string; stderr?: string; code?: unknown; signal?: unknown; message: string }) => {
+  if (e.stdout === undefined && e.stderr === undefined) return e.message.slice(0, 1500)
+  const env = e.stdout ? extractJson(e.stdout) as { result?: unknown } | null : null
+  const lead = env && typeof env.result === 'string' && env.result.trim() ? `${env.result.trim().slice(0, 300)} | ` : ''
+  return `${lead}${[e.stdout, e.stderr].filter(Boolean).join('\n')}`.slice(0, 1500) || `the CLI exited (${String(e.code ?? e.signal ?? 'no output')})`
+}
 
 /** Claude's answer text for one prompt. Throws ClaudeCliError when no profile answered. */
 export async function askClaude(prompt: string, opts: { model?: string; timeoutMs?: number; signal?: AbortSignal } = {}): Promise<string> {
@@ -185,20 +189,29 @@ export type CliRun = { text: string; cred: string; costUsd: number | null; turns
  * environment. A run that fails after it spent (a budget stop) throws with
  * that cost on the error.
  */
-/** input: the prompt on stdin, for args that hold no prompt (one past the 128 KB a Linux argument can carry). */
-export async function runClaude(args: string[], opts: { cwd: string; scratch: string; timeoutMs: number; retryable: (why: string) => boolean; signal?: AbortSignal; env?: 'inherit' | 'minimal'; input?: string }): Promise<CliRun> {
-  const cli = CLI_CANDIDATES.find((c) => existsSync(c))
+/** How a run reaches a CLI on another host (Venture Lab build hosts): the args, its deadline and its credential's env. */
+export type SpawnVia = (args: string[], o: { timeout: number; env: Record<string, string | undefined> }) => Promise<{ stdout: string; stderr: string }>
+
+/**
+ * input: the prompt on stdin, for args that hold no prompt (one past the 128 KB a Linux argument can carry).
+ * spawnVia: the run goes to another host's CLI instead of this one's; only pool tokens go (a profile's folder is here).
+ */
+export async function runClaude(args: string[], opts: { cwd: string; scratch: string; timeoutMs: number; retryable: (why: string) => boolean; signal?: AbortSignal; env?: 'inherit' | 'minimal'; input?: string; spawnVia?: SpawnVia }): Promise<CliRun> {
+  const cli = opts.spawnVia ? 'via' : CLI_CANDIDATES.find((c) => existsSync(c))
   if (!cli) throw new ClaudeCliError('the claude CLI is not installed on this host')
   const errors: string[] = []
   const details: string[] = []
   let spent: number | null = null
-  for (const p of creds(opts.scratch)) {
+  const list = opts.spawnVia ? creds(opts.scratch, true) : creds(opts.scratch)
+  if (!list.length) throw new ClaudeCliError('no Claude pool token has room for a run on a build host')
+  for (const p of list) {
     if (opts.signal?.aborted) throw new ClaudeCliError('stopped')
     try {
-      const { stdout } = await run(cli, args, {
+      const runEnv = { ...baseEnv(opts.env), ...p.env, ANTHROPIC_API_KEY: '', ANTHROPIC_AUTH_TOKEN: '' }
+      const { stdout } = opts.spawnVia ? await opts.spawnVia(args, { timeout: opts.timeoutMs, env: runEnv }) : await run(cli, args, {
         cwd: opts.cwd,
         timeout: opts.timeoutMs,
-        env: { ...baseEnv(opts.env), ...p.env, ANTHROPIC_API_KEY: '', ANTHROPIC_AUTH_TOKEN: '' },
+        env: runEnv,
         signal: opts.signal,
         input: opts.input,
       })

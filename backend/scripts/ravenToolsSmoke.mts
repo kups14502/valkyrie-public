@@ -217,6 +217,12 @@ liveOnly('/files/read', (q, r) => {
   if (p.endsWith('.pdf')) return r.json({ path: p, size: 2_000_000, mtime: nowMs, binary: true, type: 'pdf' })
   r.json({ path: p, size: 10, mtime: nowMs, offset: 0, next: null, text: 'file text' })
 })
+// thor's local model through project-files (/qwen/*, passed to the qwen gate on thor)
+let qwenAnswer: { status: number; body: unknown } = { status: 200, body: { ok: true, text: 'three titles', model: 'Qwen4-35B-A3B', quant: 'UD-IQ4_XS', finish: 'stop', tokens: { prompt: 40, completion: 412 }, tokPerSec: 63.7, ms: 6500, loadMs: 7700 } }
+const qwenAsks: { auth: string | undefined; body: Record<string, unknown> }[] = []
+let qwenState: Record<string, unknown> = { ok: true, free: true, reasons: [], state: 'ready', loaded: true, waiting: 0, model: 'Qwen4-35B-A3B', quant: 'UD-IQ4_XS', idleUnloadMin: 5, unloadsInSec: 240, lastUse: nowMs, lastSpeed: { at: nowMs, tokPerSec: 64.2 }, vramUsedGb: 14.6, vramTotalGb: 15.9, measured: { decodeTokPerSec: 66.3, context: 32768 } }
+api.get('/qwen/status', (q, r) => (q.header('authorization') === 'Bearer files-token' ? r.json(qwenState) : r.status(401).json({ error: 'unauthorized' })))
+api.post('/qwen/ask', (q, r) => { qwenAsks.push({ auth: q.header('authorization'), body: q.body }); r.status(qwenAnswer.status).json(qwenAnswer.body) })
 liveOnly('/files/search', (q, r) => r.json({
   files: [{ path: 'C:\\Users\\Brendon\\Documents\\Resume\\resume.docx', size: 30_000, mtime: nowMs }],
   lines: q.query.content === '1' ? [{ file: 'C:\\x.txt', line: 2, text: 'hit' }] : undefined,
@@ -275,6 +281,9 @@ const vaultMod = await import('../src/lib/raven/tools/vault.ts')
 const sunriseMod = await import('../src/lib/sunrise.ts')
 const scaleMod = await import('../src/lib/lightScale.ts')
 const cliMod = await import('../src/lib/claudeCli.ts')
+const schedMod = await import('../src/lib/raven/schedule.ts')
+const backlogMod = await import('../src/lib/raven/backlog.ts')
+const filesMod = await import('../src/lib/raven/files.ts')
 const screens = JSON.parse(fs.readFileSync(new URL('./fixtures/pane-screens.json', import.meta.url), 'utf8')).screens as { name: string; screen: string }[]
 const screen = (name: string) => screens.find((s) => s.name === name)!.screen
 
@@ -298,14 +307,15 @@ hooks.setRavenWaker((kind, payload) => { wakes.push({ kind, payload }) })
 // ---------------------------------------------------------- the client ---
 
 let acted = 0
-type Ctx = { fromBrendon: boolean }
-const clients = new Map<boolean, InstanceType<typeof Client>>()
+type Ctx = { fromBrendon: boolean; scheduled?: { wake: string; kind: 'night' | 'watch'; at: string; day: string } }
+const clients = new Map<string, InstanceType<typeof Client>>()
 async function client(c: Ctx) {
-  const have = clients.get(c.fromBrendon)
+  const key = `${c.fromBrendon}|${c.scheduled?.wake ?? ''}`
+  const have = clients.get(key)
   if (have) return have
   const server = new McpServer({ name: 'raven-smoke', version: '0.0.0' })
   tools.registerRavenTools(server, {
-    runId: 'smoke-run', fromBrendon: c.fromBrendon, acted: () => { acted += 1 },
+    runId: 'smoke-run', fromBrendon: c.fromBrendon, ...(c.scheduled ? { scheduled: c.scheduled } : {}), acted: () => { acted += 1 },
     post: (text, opts) => { posts.push({ text, opts: opts as Post['opts'] }) },
     wakeRaven: (kind, payload) => { wakes.push({ kind, payload }) },
   })
@@ -313,12 +323,13 @@ async function client(c: Ctx) {
   const cl = new Client({ name: 'raven-smoke', version: '0.0.0' })
   await server.connect(a)
   await cl.connect(b)
-  clients.set(c.fromBrendon, cl)
+  clients.set(key, cl)
   return cl
 }
 type Res = { isError: boolean; text: string; json: any }
-async function call(tool: string, args: Record<string, unknown> = {}, fromBrendon = true): Promise<Res> {
-  const r = await (await client({ fromBrendon })).callTool({ name: tool, arguments: args }) as { isError?: boolean; content: { type: string; text?: string }[] }
+async function call(tool: string, args: Record<string, unknown> = {}, fromBrendon: boolean | Ctx = true): Promise<Res> {
+  const c = typeof fromBrendon === 'boolean' ? { fromBrendon } : fromBrendon
+  const r = await (await client(c)).callTool({ name: tool, arguments: args }) as { isError?: boolean; content: { type: string; text?: string }[] }
   const text = r.content?.[0]?.text ?? ''
   let json: unknown = null
   try { json = JSON.parse(text) } catch { /* plain text */ }
@@ -417,6 +428,32 @@ const HINT_IDLE_VARIANTS = [
   [...HINT_ABOVE, `  new task? /clear to save 1.2M tokens  ${'─'.repeat(42)}> `, '─'.repeat(42), '  Opus 5.5 ~\\...\\docs | wk 97%', '  ⏵⏵ bypass · ← 5 agents', ''],
 ].map((l) => l.join('\n'))
 const HINT_TYPED = HINT_IDLE.replace(`${RULE120}> `, `${RULE120}> draft the reply`)
+// two working panes on thor, 120 columns, 2026-12-06: capture-pane -J glued the padded rows into one line, the spinner row
+// mid-line and the prompt row (">", a no-break space, 118 spaces) onto the rules around it. Read as asking with no prompt
+// box, so session_send refused both ("← 5 agents" in the footer was not the cause). Glyphs, blanks, the footer and the
+// agent list are as captured; the text is a neutral stand-in.
+const NBSP_PROMPT = `>\u00a0${' '.repeat(118)}`
+const NBSP_FOOT = `  Opus 5.5 C:\\...\\work\\lab (lab-branch) | eff xhigh 5h 64% wk 73%${' '.repeat(46)}⏵⏵ bypass permissions on (shift+tab to cycle) · ← 5 agents `
+const nbspScreen = (status: string, prompt = NBSP_PROMPT) => [
+  `● Now the status lines and the tool.${' '.repeat(155)}Updating the status lines · 1m 32s${' '.repeat(61)}⎿  $ npm test${' '.repeat(79)}`
+    + `(ctrl+b to run in background)${' '.repeat(206)}${status}${' '.repeat(197)}${RULE120}${prompt}${RULE120}${NBSP_FOOT}`,
+  `${' '.repeat(122)}● main${' '.repeat(68)}`,
+  `  ( ) general-purpose  Fetching a monetization guide${' '.repeat(29)}4m 12s · ↓ 143.0k tokens`,
+  '',
+].join('\n')
+const NBSP_WORKING = nbspScreen('✻ Dilly-dallying… (6m 28s · ↓ 31.5k tokens)')
+const NBSP_IDLE = nbspScreen('✻ Worked for 6m 28s · done 3:20 AM')
+const NBSP_TYPED = nbspScreen('✻ Worked for 6m 28s · done 3:20 AM', `>\u00a0check the lab${' '.repeat(105)}`)
+// the second pane: a tip row, then a blank row glued to the box's top rule
+const NBSP_TIP = [
+  `● Extending the smokes.${' '.repeat(97)}✢ Scurrying… (1h 30m 15s · ↓ 238.4k tokens)${' '.repeat(76)}`,
+  '  ⎿  Tip: Use /clear to start fresh when switching topics and free up context',
+  `${' '.repeat(120)}${RULE120}`,
+  `${NBSP_PROMPT}${RULE120}`,
+  '  Opus 5.5 C:\\...\\worktrees\\lab | eff xhigh 5h 97% wk 98%',
+  '  ⏵⏵ bypass permissions on (shift+tab to cycle) · ← 5 agents',
+  '',
+].join('\n')
 // what reads asking under the same glued hint row: a permission prompt, a numbered menu, a question
 const HINT_DIALOGS = [
   [`${HINT_ROW}${RULE120}`, ' Bash command', '', '   rm -rf build', '', ' Do you want to proceed?', ' ❯ 1. Yes', '   2. No', '', ' Esc to cancel · Tab to amend', ''],
@@ -516,6 +553,8 @@ const fakeIo = {
     { key: 'work', label: 'Work', exists: true, phone: true, project: false },
     { key: 'garage', label: 'Garage', exists: true, phone: true, project: true },
     { key: 'scratch', label: 'Scratch', exists: true, phone: false, project: false },
+    { key: 'valkyrie', label: 'valkyrie', exists: true, phone: false, project: false },
+    { key: 'north', label: 'North', exists: true, phone: false, project: false },
   ] : null),
   odinTargets: () => [
     { key: 'odin-work', label: 'Work (odin)', dir: '/fake/work' },
@@ -545,7 +584,8 @@ ioMod.setRavenToolsIo(fakeIo)
     'session_send', 'session_read', 'session_screen', 'session_keys', 'session_watch', 'session_tend', 'thor_screen', 'thor_windows', 'thor_button', 'thor_click', 'thor_press', 'session_stop', 'session_keep', 'session_done', 'sessions_closed', 'session_recover', 'media_search', 'media_requests', 'media_request', 'vault_search', 'vault_read',
     'vault_recent', 'vault_list', 'vault_rule', 'vault_note', 'thor_files', 'thor_file_read', 'thor_files_search', 'tasks', 'task_add', 'task_done', 'projects',
     'project_get', 'tickets', 'inbox', 'calendar', 'calendar_add', 'brief', 'thread_search', 'thread_read',
-    'lights', 'light_set', 'light_sunrise', 'light_sunrise_cancel', 'light_schedule', 'needs_add', 'needs_list', 'needs_update', 'needs_done']
+    'lights', 'light_set', 'light_sunrise', 'light_sunrise_cancel', 'light_schedule', 'needs_add', 'needs_list', 'needs_update', 'needs_done',
+    'qwen_status', 'qwen_ask', 'backlog', 'backlog_add', 'backlog_mark', 'night_log']
   check('every tool is registered', want.every((n) => listed.includes(n)), want.filter((n) => !listed.includes(n)))
   check('the core tools are left to the endpoint', !['post', 'notebook_set', 'now', 'attachment', 'attachments'].some((n) => listed.includes(n)), listed)
   check('no extra tools', listed.length === want.length, listed)
@@ -1190,6 +1230,35 @@ agents.syncRoster()
   thorLive = false
 }
 
+// ------------------------------------------------------- qwen on thor ---
+
+{
+  let r = await call('qwen_status', {}, false)
+  check('qwen_status: free, loaded, unload time, speed', !r.isError && r.json?.gpu === 'free' && /^loaded, unloads in 4m/.test(r.json.state) && r.json.speed === '64 tok/s (last answer)' && r.json.context === '32K tokens', r)
+  qwenState = { ...qwenState, free: false, reasons: ['a game is running (deadlock.exe)'], state: 'off', loaded: false, lastUnload: { at: nowMs, why: "thor's GPU turned busy: a game is running (deadlock.exe)" } }
+  r = await call('qwen_status')
+  check('qwen_status: busy says why and when it unloaded', !r.isError && r.json?.gpu === 'busy: a game is running (deadlock.exe)' && r.json.state === 'off' && / ET: thor's GPU turned busy/.test(r.json.lastUnload), r)
+  r = await call('qwen_ask', { prompt: 'Three titles for a candle', max_tokens: 300 }, false)
+  check('qwen_ask: runs without Brendon, the answer and its speed', !r.isError && r.text.startsWith('three titles') && /\[qwen Qwen4-35B-A3B UD-IQ4_XS: 64 tok\/s, 412 tokens, loaded in 7\.7 s\.\]/.test(r.text), r)
+  check('qwen_ask: token, prompt, max tokens and purpose reach thor', qwenAsks.at(-1)?.auth === 'Bearer files-token' && qwenAsks.at(-1)?.body.prompt === 'Three titles for a candle'
+    && qwenAsks.at(-1)?.body.maxTokens === 300 && qwenAsks.at(-1)?.body.purpose === 'raven' && qwenAsks.at(-1)?.body.timeoutSec === 300, qwenAsks.at(-1))
+  qwenAnswer = { status: 200, body: { ...(qwenAnswer.body as object), finish: 'length' } }
+  r = await call('qwen_ask', { prompt: 'Long one' })
+  check('qwen_ask: a cut-off answer says so', !r.isError && /cut off/.test(r.text), r)
+  qwenAnswer = { status: 409, body: { ok: false, busy: true, reasons: ['Blender is running (pid 4)'], error: "thor's GPU is busy: Blender is running (pid 4)" } }
+  r = await call('qwen_ask', { prompt: 'Summarize this' })
+  check('qwen_ask: busy says why and to fall back to Claude', r.isError && /Blender is running/.test(r.text) && /Fall back to Claude/.test(r.text), r)
+  qwenAnswer = { status: 409, body: { ok: false, busy: true, error: "the local model was unloaded: thor's GPU turned busy: a game is running (deadlock.exe)" } }
+  r = await call('qwen_ask', { prompt: 'Summarize this' })
+  check('qwen_ask: unloaded mid-answer is busy too', r.isError && /unloaded/.test(r.text) && /Fall back to Claude/.test(r.text), r)
+  process.env.PROJECT_FILES_URL = 'http://127.0.0.1:9'
+  r = await call('qwen_ask', { prompt: 'Summarize this' })
+  check('qwen_ask: thor off says so, fall back to Claude', r.isError && /not answering/.test(r.text) && /Fall back to Claude/.test(r.text), r)
+  r = await call('qwen_status')
+  check('qwen_status: thor off says so', r.isError && /not answering/.test(r.text), r)
+  process.env.PROJECT_FILES_URL = `http://127.0.0.1:${apiPort}`
+}
+
 // ------------------------------------------------------------- sessions ---
 
 {
@@ -1329,6 +1398,33 @@ agents.syncRoster()
     screensBy.set(mainPane, [IDLE])
   }
 
+  // a ">" and a no-break space padded out and glued to the rule under the box (thor, 2026-12-06): the box is found
+  {
+    const w = outsideMod.screenVerdict(NBSP_WORKING)
+    check('screenVerdict: a working pane with its no-break-space prompt glued to the rules reads working', w.state === 'working' && w.promptFound && w.promptEmpty, w)
+    const tip = outsideMod.screenVerdict(NBSP_TIP)
+    check('screenVerdict: the same with a tip row and a blank row glued to the top rule reads working', tip.state === 'working' && tip.promptFound && tip.promptEmpty, tip)
+    const idle = outsideMod.screenVerdict(NBSP_IDLE)
+    check('screenVerdict: the glued no-break-space prompt after a finished turn reads idle', idle.state === 'idle' && idle.promptFound && idle.promptEmpty, idle)
+    check('screenVerdict: text in the glued no-break-space prompt reads typed', outsideMod.screenVerdict(NBSP_TYPED).state === 'typed', outsideMod.screenVerdict(NBSP_TYPED))
+    const dialog = outsideMod.screenVerdict(NBSP_IDLE.replace(`${RULE120}${NBSP_PROMPT}${RULE120}`, `${RULE120} Do you want to proceed?${' '.repeat(97)} ❯ 1. Yes${' '.repeat(111)}   2. No${' '.repeat(113)}${RULE120}`))
+    check('screenVerdict: a permission prompt over the "← 5 agents" footer still reads asking', dialog.state === 'asking', dialog)
+    const t0 = typed.length
+    screensBy.set(mainPane, [NBSP_WORKING])
+    r = await call('session_send', { session: mainPane, text: 'Also add the status line.', watch: false })
+    check('session_send: a working pane behind the glued no-break-space prompt is typed into', !r.isError && typed.length === t0 + 1 && typed.at(-1)?.text === 'Also add the status line.', { r, typed })
+    screensBy.set(mainPane, [NBSP_TIP])
+    r = await call('session_send', { session: mainPane, text: 'Run the smokes on thor.', watch: false })
+    check('session_send: the tip-row pane is typed into', !r.isError && typed.length === t0 + 2, { r, typed })
+    screensBy.set(mainPane, [NBSP_TYPED])
+    r = await call('session_send', { session: mainPane, text: 'Run the smokes on thor.', watch: false })
+    check('session_send: refused while text sits in the glued prompt', r.isError && /text typed/.test(r.text) && typed.length === t0 + 2, r)
+    screensBy.set(mainPane, [NBSP_WORKING])
+    r = await call('session_screen', { session: mainPane })
+    check('session_screen: the glued working pane reads working', !r.isError && r.json?.state === 'working', r.json ?? r.text)
+    screensBy.set(mainPane, [IDLE])
+  }
+
   // a prompt suggestion (dim text in an empty prompt) is no text typed: idle on every read, and shown on the screen Raven gets
   {
     const plain = tmuxMod.withoutEscapes(GHOST)
@@ -1446,6 +1542,103 @@ agents.syncRoster()
       && thorStops.length === stops0 && doneMarks.length === done0, { r, thorStops: thorStops.slice(stops0) })
     const tools = (await (await client({ fromBrendon: true })).listTools()).tools
     check('session_start: the description names the odin targets', /Odin targets: odin-work, odin-valkyrie/.test(tools.find((t) => t.name === 'session_start')?.description ?? ''))
+  }
+  // Raven's own schedule (lib/raven/schedule.ts): a night shift or a day check may start jobs, only in valkyrie or
+  // personal on thor, up to the wake's cap, with the job rules after the prompt. Every other gate stays shut.
+  {
+    const night = { fromBrendon: false, scheduled: { wake: 'night@2026-12-09', kind: 'night' as const, at: '01:00', day: '2026-12-09' } }
+    const watchRun = { fromBrendon: false, scheduled: { wake: 'watch-0900@2026-12-09', kind: 'watch' as const, at: '09:00', day: '2026-12-09' } }
+    const c0 = created.length
+    const t0 = typed.length
+    for (const [target, why] of [['work', /never a work area/], ['north', /never a work area/], ['garage', /never a work area/], ['odin-valkyrie', /never odin/]] as const) {
+      r = await call('session_start', { target, prompt: 'Fix the bug' }, night)
+      check(`schedule: a night job in ${target} is refused`, r.isError && why.test(r.text) && created.length === c0, r)
+    }
+    r = await call('session_start', { target: 'personal', prompt: 'x', main: true }, night)
+    check('schedule: never a main terminal', r.isError && /never a main terminal/.test(r.text) && created.length === c0, r)
+    r = await call('session_start', { target: 'valkyrie', prompt: 'x', model: 'opus' }, night)
+    check('schedule: no model or effort of its own', r.isError && /model and effort/.test(r.text) && created.length === c0, r)
+    check('schedule: the refusals took no job from the cap', schedMod.jobsLeft(night.scheduled) === 2)
+    r = await call('session_start', { target: 'valkyrie', prompt: 'Backlog item 1a2b3c:\nthe Sessions page keeps ended panes.', label: 'Sessions page fix', watch: false }, night)
+    const job = created[created.length - 1] as { target?: string; host?: string; label?: string }
+    const jobText = typed[typed.length - 1]?.text ?? ''
+    check('schedule: a night job in valkyrie starts on thor', !r.isError && created.length === c0 + 1 && job.target === 'valkyrie' && job.host === 'thor'
+      && r.json.scheduled === 'night@2026-12-09' && r.json.jobsLeft === 1, { r, job })
+    check('schedule: its prompt is one line with the job rules after it', jobText.startsWith('Backlog item 1a2b3c: the Sessions page keeps ended panes. Raven\'s night shift started this job')
+      && /Tests must pass/.test(jobText) && /never touch his employer's work/.test(jobText) && /thor or mimir, never on odin/.test(jobText) && /api\/raven\/files/.test(jobText), jobText)
+    check('schedule: it is watched even when asked not to, with the log steps as its follow-up', watch.getWatch(r.json.pane)?.job === true
+      && /night_log/.test(watch.getWatch(r.json.pane)?.followUp ?? ''), watch.getWatch(r.json.pane))
+    const jobPane = r.json.pane as string
+    r = await call('session_start', { target: 'personal', prompt: 'Second job' }, night)
+    check('schedule: a second night job, in personal', !r.isError && created.length === c0 + 2 && r.json.jobsLeft === 0, r)
+    const secondPane = r.json.pane as string
+    r = await call('session_start', { target: 'valkyrie', prompt: 'Third job' }, night)
+    check('schedule: a third night job is over the cap', r.isError && /started its 2 jobs already/.test(r.text) && created.length === c0 + 2, r)
+    r = await call('session_start', { target: 'valkyrie', prompt: 'Watch job' }, watchRun)
+    check('schedule: a day check starts one', !r.isError && created.length === c0 + 3, r)
+    const watchPane = r.json.pane as string
+    r = await call('session_start', { target: 'valkyrie', prompt: 'Watch job 2' }, watchRun)
+    check('schedule: a second watch job is over its cap of 1', r.isError && /started its 1 job already/.test(r.text) && created.length === c0 + 3, r)
+    // the rest of the gates: shut in a scheduled run as in any run he did not start
+    const shut: [string, Record<string, unknown>][] = [['media_request', { kind: 'movie', title: 'Heat 2', tmdbId: 5000 }], ['vault_note', { title: 'x', text: 'y' }],
+      ['task_add', { text: 'x' }], ['calendar_add', { title: 'x', start: '2026-12-09T12:00' }], ['light_set', { lights: 'Bedroom', state: 'on' }],
+      ['session_watch', { session: 'personal', on: true }], ['agents_pause', { paused: true }], ['thor_files', {}], ['vault_rule', { rule: 'Always label times ET.' }]]
+    for (const [tool, args] of shut) {
+      r = await call(tool, args, night)
+      check(`schedule: ${tool} stays closed`, r.isError && /Brendon's own message/.test(r.text), r)
+    }
+    const prompt0 = typed.length
+    r = await call('session_start', { target: 'valkyrie', prompt: 'His ask' })
+    check('schedule: a session he asks for gets no job rules', !r.isError && !/Raven's night shift started/.test(typed[typed.length - 1]?.text ?? '') && typed.length === prompt0 + 1, r)
+    const hisPane = r.json.pane as string
+    for (const p of [jobPane, secondPane, watchPane, hisPane]) await call('session_stop', { session: p })
+    check('schedule: everything typed went to the new panes', typed.length > t0)
+
+    // the backlog tools and the night log, in any run
+    let note = ['# Raven Backlog', '', '## Valkyrie visual', '', '- [ ] Desk tabs: a working dot (added 2026-12-06)', '', '## Bugs', '', '- [ ] Ended panes linger (added 2026-12-06)', ''].join('\n')
+    backlogMod.setBacklogIo({
+      read: async () => ({ ok: true, text: note, hash: String(note.length) }),
+      write: async (t, base) => {
+        if (base !== String(note.length)) return { ok: false, why: 'thor: the backlog changed since it was read', conflict: true }
+        note = t
+        return { ok: true }
+      },
+      copy: async () => null,
+    })
+    r = await call('backlog', {}, night)
+    check('backlog: lists the open items, with the jobs left in this run', !r.isError && r.json.items.length === 2 && r.json.open === 2 && r.json.jobsLeft === 0
+      && r.json.targets.join() === 'valkyrie,personal', r.json)
+    const bugId = r.json.items.find((x: { section: string }) => x.section === 'Bugs').id
+    r = await call('backlog_add', { section: 'music', text: 'Cache the session board read for 20 s' }, false)
+    check('backlog_add: an unknown section is refused with the headings', r.isError && /Sections: Valkyrie visual, Bugs/.test(r.text), r)
+    r = await call('backlog_add', { section: 'optimizations', text: 'Cache the session board read for 20 s' }, false)
+    check('backlog_add: no heading for it yet: refused, nothing written', r.isError && /no section/.test(r.text) && !note.includes('Cache the session board'), r)
+    note = note.replace('## Bugs', '## Optimizations\n\n## Bugs')
+    r = await call('backlog_add', { section: 'optimization', text: 'Cache the session board read for 20 s' }, false)
+    check('backlog_add: added in any run, under its section', !r.isError && r.json.added && r.json.section === 'Optimizations'
+      && note.includes('## Optimizations\n\n- [ ] Cache the session board read for 20 s (added '), { r, note })
+    r = await call('backlog_add', { section: 'bug', text: 'ended panes linger' }, false)
+    check('backlog_add: a repeat is not added twice', !r.isError && r.json.added === false && r.json.id === bugId, r)
+    r = await call('backlog_mark', { item: bugId, mark: 'started', note: 'vk-00000000aa' }, night)
+    check('backlog_mark: started', !r.isError && /\(started \d{4}-\d{2}-\d{2} \d{1,2}:\d{2} [AP]M ET, vk-00000000aa\)/.test(note), note)
+    r = await call('backlog_mark', { item: 'ended panes', mark: 'started' }, night)
+    check('backlog_mark: one started item is not taken twice', r.isError && /started already/.test(r.text), r)
+    r = await call('backlog_mark', { item: bugId, mark: 'done', note: 'v0.3.251' }, false)
+    check('backlog_mark: done', !r.isError && /- \[x\] Ended panes linger \(added 2026-12-06\) \(done \d{4}-\d{2}-\d{2}: v0\.3\.251\)/.test(note), note)
+    backlogMod.setBacklogIo({ read: async () => ({ ok: false, why: 'thor is not answering' }), copy: async () => null })
+    r = await call('backlog_add', { section: 'idea', text: 'Something for later on' }, false)
+    check('backlog_add: thor off writes nothing and says so', r.isError && /Nothing is queued/.test(r.text), r)
+    backlogMod.setBacklogIo(null)
+
+    const { Readable } = await import('node:stream')
+    const shot = await filesMod.saveRavenFile(Readable.from([Buffer.from('89504e470d0a1a0a', 'hex')]), { name: 'after.png', mime: 'image/png' })
+    r = await call('night_log', { title: 'Sessions page fix', shipped: true, version: 'v0.3.251', files: [shot.id] }, false)
+    check('night_log: a shipped job needs its undo', r.isError && /undo command/.test(r.text), r)
+    r = await call('night_log', { title: 'Sessions page fix', shipped: true, version: 'v0.3.251', undo: 'git revert --no-edit abc1234', files: ['0'.repeat(24)] }, false)
+    check('night_log: an unknown screenshot id is refused', r.isError && /no screenshot with id/.test(r.text), r)
+    r = await call('night_log', { title: 'Sessions page fix', shipped: true, version: 'v0.3.251', undo: 'git revert --no-edit abc1234', files: [shot.id] }, false)
+    check('night_log: logged in any run, for the morning report', !r.isError && r.json.logged && /7:30 AM ET report/.test(r.json.note)
+      && schedMod.nightLog().at(-1)?.files[0] === shot.id, r)
   }
   {
     const tools = (await (await client({ fromBrendon: true })).listTools()).tools

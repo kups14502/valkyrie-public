@@ -1,5 +1,6 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import type { Ref } from '../agentsStore.js'
+import type { ScheduledWake } from './schedule.js'
 
 // Raven: Brendon's one assistant, a single DM in Valkyrie Messages (channel
 // 'raven' in agents.sqlite). Shared types, fixed before the parts were built
@@ -101,6 +102,11 @@ export type RavenToolCtx = {
   runId: string
   /** true when a message Brendon wrote woke this run (not a relay, an agent reply or a schedule) */
   fromBrendon: boolean
+  /**
+   * Set when Raven's own schedule woke this run (lib/raven/schedule.ts): a night shift or a day check. It opens one
+   * gate only, session_start of a job in valkyrie or personal on thor, up to the wake's cap. Every other gate stays.
+   */
+  scheduled?: ScheduledWake
   /**
    * How deep this run sits in a chain of hand-offs: 0 for Brendon's message, the event's hop for a relay. A tool that
    * wakes a work agent (agent_ask) gives that event hop + 1, so a Raven and agent exchange ends at the agents' MAX_HOP.

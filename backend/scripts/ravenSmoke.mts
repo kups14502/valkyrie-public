@@ -1195,6 +1195,37 @@ check('restart: its message runs once more, as his (router ran, replyTo kept)', 
 
 // ----------------------------------------------------------------- caps ---
 
+// Raven's own schedule (lib/raven/schedule.ts): a night shift wakes a run he did not start. Its prompt carries the night
+// shift's orders, and its tools see the wake: session_start refuses a work area in the schedule's words, the other gates stay
+{
+  runsAt = runsOf()
+  const m0 = thread().length
+  queue({ steps: [
+    { tool: 'session_start', args: { target: 'work', prompt: 'Summarize the tickets' } },
+    { tool: 'media_request', args: { kind: 'movie', title: 'Heat 2', tmdbId: 5000 } },
+    { tool: 'backlog_mark', args: { item: 'x', mark: 'done' } },
+  ], result: '(no reply)' })
+  raven.queueRavenEvent('schedule', { wake: 'night@2026-12-09', kind: 'night', at: '01:00', day: '2026-12-09' })
+  await until(() => runsOf() > runsAt)
+  await ravenIdle()
+  const lp = lastRaven().prompt ?? ''
+  const res = ravenResults()
+  check('schedule: the night shift wakes a run with its orders', lp.includes('Your night shift (1:00 AM ET, 2026-12-09): you may start 2 job(s)')
+    && lp.includes('Your night shift woke you') && lp.includes('backlog lists the items') && !lp.includes('Brendon wrote ('), lp.slice(0, 1500))
+  check("schedule: the run's tools see the wake", res[0]?.isError === true && /never a work area/.test(res[0].text ?? ''), res[0])
+  check('schedule: every other gate stays shut', res[1]?.isError === true && /Brendon's own message/.test(res[1].text ?? ''), res[1])
+  check('schedule: the backlog tools are there (thor is not, here)', res[2]?.isError === true && !/Unknown tool|not found/i.test(res[2].text ?? ''), res[2])
+  check('schedule: a silent night shift posts nothing', thread().length === m0, thread().slice(m0).map((m) => m.text))
+  runsAt = runsOf()
+  queue({ result: '(no reply)' })
+  raven.queueRavenEvent('schedule', { wake: 'watch-0900@2026-12-09', kind: 'watch', at: '09:00', day: '2026-12-09' })
+  await until(() => runsOf() > runsAt)
+  await ravenIdle()
+  const wp = lastRaven().prompt ?? ''
+  check('schedule: a day check gets its orders', wp.includes('Your day check (9:00 AM ET, 2026-12-09): you may start 1 job(s)')
+    && wp.includes('Your day check woke you') && wp.includes('each feature') && !wp.includes('Your night shift woke you'), wp.slice(0, 1500))
+}
+
 // a run he did not start stops short of the cap: the last runs of the hour stay his
 {
   const now0 = store.runsSince('raven', new Date(Date.now() - 3_600_000).toISOString())

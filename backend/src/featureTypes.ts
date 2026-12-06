@@ -30,6 +30,8 @@ export type BackendFeature = {
     tools?: RavenToolGroup
     status?: () => string | Promise<string>
     needs?: () => RavenNeedSource[]
+    /** what Raven's day check (lib/raven/schedule.ts, 9 AM, 1 PM, 6 PM ET) looks at here: its name for the check, and plain orders for the run */
+    watch?: { label?: string; check: string }
   }
   /** work agents the feature adds (lib/featureAgents.ts): brief, tools and approvable actions; Raven can ask them */
   agents?: FeatureAgentDef[]

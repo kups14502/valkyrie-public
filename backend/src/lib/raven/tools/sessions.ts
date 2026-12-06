@@ -10,6 +10,7 @@ import { CLAUDE_EFFORTS, SESSION_NAME_RE, TARGET_RE, UUID_RE, type ClaudeEffort,
 import { mayBeBusy, paneBusy, screenBusy, screenWaiting } from '../../../terminal/paneState.js'
 import type { TranscriptEntry } from '../../../terminal/transcript.js'
 import { modelFor, modelKeys, ravenModels } from '../models.js'
+import { JOB_CAP, jobFollowUp, jobRules, jobsLeft, PROACTIVE_TARGETS, returnJob, takeJob, type ScheduledWake } from '../schedule.js'
 import type { RavenToolCtx } from '../types.js'
 import { io, onIoReset, type BoardRow } from './io.js'
 import { noteRavenTouched } from './owned.js'
@@ -444,6 +445,24 @@ async function attach(ids: string[], host: TermHost = 'thor'): Promise<string[]>
 
 // tmux and thor speak in dashes; Raven reads plain words
 const words = (e: unknown): string => String((e as Error)?.message ?? e).replace(/\s*\u2014\s*/g, ', ').slice(0, 300)
+
+const capWords = (w: ScheduledWake): string => `this ${w.kind === 'night' ? 'night shift' : 'day check'} has started its ${JOB_CAP[w.kind]} `
+  + `job${JOB_CAP[w.kind] === 1 ? '' : 's'} already (the cap per wake). Nothing was started: leave the rest for the next one.`
+
+/**
+ * A job a scheduled run starts on its own (Brendon, 2026-12-06: proactive work, never his employer's, heavy work on thor
+ * and mimir): a new session in valkyrie or personal on thor, never a main terminal, never a work area or a client's
+ * target, never odin. Throws plain words; nothing is started.
+ */
+function checkOwnStart(w: ScheduledWake, key: string, host: TermHost, a: { main?: boolean; model?: string; effort?: string }): void {
+  const allowed = PROACTIVE_TARGETS.join(' or ')
+  if (a.main) throw new RavenToolError(`a scheduled run starts jobs, never a main terminal. Start it in ${allowed} without main. Nothing was started.`)
+  if (host !== 'thor') throw new RavenToolError(`jobs run on thor (heavy work goes to thor and mimir, never odin): use target ${allowed}. Nothing was started.`)
+  if (!(PROACTIVE_TARGETS as readonly string[]).includes(key)) {
+    throw new RavenToolError(`a scheduled run starts jobs only in ${allowed}, never a work area or a client's target ("${key}"). Nothing was started.`)
+  }
+  if (a.model || a.effort) throw new RavenToolError(`model and effort are only for a session Brendon asks for; a ${w.kind === 'night' ? 'night shift' : 'day check'} job starts on his defaults. Nothing was started.`)
+}
 
 type Launch = { model?: string; effort?: ClaudeEffort }
 
@@ -1019,7 +1038,9 @@ export function registerSessionTools(server: McpServer, ctx: RavenToolCtx): void
       + '(not to Brendon) unless watch is false; followUp is what you do with its next answer (you get woken with it). label names the job: the pane\'s name, '
       + 'and the title on Brendon\'s Watching card. '
       + `model (${modelKeys().join(', ')}) and effort (${CLAUDE_EFFORTS.join(', ')}) are what its Claude starts with; without them it starts on `
-      + 'Brendon\'s defaults. They apply only to a session this starts: refused when the main terminal is already open. Only when Brendon\'s message asks. '
+      + 'Brendon\'s defaults. They apply only to a session this starts: refused when the main terminal is already open. Only when Brendon\'s message asks, '
+      + `or in a run your own schedule woke (a night shift, a day check): then only a job in ${PROACTIVE_TARGETS.join(' or ')} on thor, no main, no model `
+      + `or effort, at most ${JOB_CAP.night} per night shift and ${JOB_CAP.watch} per day check, and the job rules go after your prompt for you. `
       + 'A session this starts (not main) is a job: while you watch it, every answer of it wakes you, and in the same run an answer reports its job done you must '
       + `session_stop it, which marks it done. One that stays quiet ${AUTO_CLOSE_MIN} minutes after an answer is closed and marked done on its own `
       + 'unless you session_keep it while it waits on something long.',
@@ -1029,13 +1050,17 @@ export function registerSessionTools(server: McpServer, ctx: RavenToolCtx): void
       model: z.string().max(80).optional(), effort: z.enum(CLAUDE_EFFORTS).optional(),
     },
   }, (a) => toolRun(async () => {
-    needBrendon(ctx, 'Starting a session')
-    const text = checkText(a.prompt)
+    // Brendon's message opens it, or Raven's own schedule (a night shift, a day check): then only a job, in valkyrie
+    // or personal, on thor, up to the wake's cap, with the job rules after its prompt
+    const own = ctx.fromBrendon ? null : ctx.scheduled ?? null
+    if (!own) needBrendon(ctx, 'Starting a session')
+    const text = checkText(own ? `${oneLine(a.prompt)} ${jobRules(own)}` : a.prompt)
     const launch = launchPick(a.model, a.effort)
     const found = await findTarget(a.target)
     const { key, host } = found
     const t = found.info
-    const watch = a.watch !== false || Boolean(a.followUp)
+    if (own) checkOwnStart(own, key, host, a)
+    const watch = own ? true : a.watch !== false || Boolean(a.followUp)
     // the job's name on the Watching card: Raven's label only, never the prompt
     const title = a.label ? oneLine(a.label).slice(0, 60) : undefined
     if (a.main) {
@@ -1061,15 +1086,26 @@ export function registerSessionTools(server: McpServer, ctx: RavenToolCtx): void
       return { pane: opened.pane, label: opened.label, sessionId: opened.sessionId, ...launchShown(launch), watching: watch, open: `/m/ai/term/${opened.pane}` }
     }
     const label = paneLabel(a.label, found.label)
+    if (own && !takeJob(own)) throw new RavenToolError(capWords(own))
     const sessionId = randomUUID()
     noteRavenStarted(sessionId, io.now())
-    const pane = await newPane({ mode: 'new', host, target: key, newId: sessionId, label, cols: 120, rows: 40, ...launch })
+    let pane: string
+    try {
+      pane = await newPane({ mode: 'new', host, target: key, newId: sessionId, label, cols: 120, rows: 40, ...launch })
+    } catch (e) {
+      if (own) returnJob(own)
+      throw e
+    }
     ctx.acted()
-    if (watch) await startWatch({ pane, label, sessionId, followUp: a.followUp, fresh: true, title, job: true })
+    const followUp = own ? jobFollowUp(title ?? label, a.followUp) : a.followUp
+    if (watch) await startWatch({ pane, label, sessionId, followUp, fresh: true, title, job: true })
     await promptOrThrow(pane, label, host)
     noteRavenTouched(sessionId)
     await typeInto(pane, label, text)
-    return { pane, label, sessionId, ...(host === 'odin' ? { host } : {}), ...launchShown(launch), watching: watch, open: `/m/ai/term/${pane}` }
+    return {
+      pane, label, sessionId, ...(host === 'odin' ? { host } : {}), ...launchShown(launch), watching: watch, open: `/m/ai/term/${pane}`,
+      ...(own ? { scheduled: own.wake, jobsLeft: jobsLeft(own), note: 'the job rules went after the prompt; its answers come to you' } : {}),
+    }
   }))
 
   server.registerTool('session_send', {

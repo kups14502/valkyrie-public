@@ -369,3 +369,25 @@ export const fmtSize = (n: number): string =>
 
 export const isImageFile = (f: { mime: string; name: string }): boolean =>
   /^image\/(png|jpe?g|gif|webp|avif|bmp|svg\+xml)$/i.test(f.mime) || (!f.mime && /\.(png|jpe?g|gif|webp|avif|bmp)$/i.test(f.name))
+
+/** Raven's own clock (backend lib/raven/schedule.ts): times are "HH:MM" New York time, '' for none. */
+export type RavenSchedule = { on: boolean; night: string; watch: string[]; report: string }
+export type RavenNightEntry = {
+  at: string; title: string; shipped: boolean; version?: string; commit?: string; undo?: string; files: string[]; session?: string; note?: string
+}
+export type RavenScheduleView = {
+  schedule: RavenSchedule
+  /** jobs Raven may start on its own per wake */
+  caps: { night: number; watch: number }
+  /** the launch targets those jobs may use */
+  targets: string[]
+  next: { kind: 'night' | 'watch' | 'report'; at: string; label: string } | null
+  /** the jobs' last outcomes, newest first */
+  recent: RavenNightEntry[]
+  /** the day check's name, as the features call it ("day check" when none does) */
+  watchLabel: string
+}
+export type RavenSchedulePatch = Partial<RavenSchedule> & { reset?: boolean }
+
+export const fetchRavenSchedule = async () => (await api.get<RavenScheduleView>('/raven/schedule')).data
+export const saveRavenSchedule = async (patch: RavenSchedulePatch) => (await api.post<RavenScheduleView>('/raven/schedule', patch)).data

@@ -63,10 +63,14 @@ function aboveBox(s: string): string {
 }
 
 /** Claude's busy line on a captured screen: "esc to interrupt" anywhere, or the spinner line just above the prompt box. */
+// capture-pane -J glues full-width rows over ssh into thor (lib/accountSwitchCore.ts unglueRules), and a
+// spinner row padded out to the last column lands mid-line after a run of blanks: it is cut back out.
+const GLUED_SPIN_RE = /[^\S\n]{2,}(?=[·✢✳✶✻✽*][^\S\n]+\S)/u
+
 export function screenBusy(screen: string | null | undefined): boolean {
   const s = screen ?? ''
   if (BUSY_RE.test(s)) return true
-  const lines = aboveBox(s).split('\n').filter((l) => l.trim()).slice(-SPIN_LINES)
+  const lines = aboveBox(s).split('\n').flatMap((l) => l.split(GLUED_SPIN_RE)).filter((l) => l.trim()).slice(-SPIN_LINES)
   for (let i = lines.length - 1; i >= 0; i--) {
     if (SPIN_RE.test(lines[i])) return true
     if (DONE_RE.test(lines[i])) return false

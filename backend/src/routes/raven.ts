@@ -16,6 +16,7 @@ import { readClip, transcribe } from '../lib/raven/voice.js'
 import { ravenRelayTitles, ravenSessionsState } from '../lib/raven/tools/index.js'
 import { dropTend, listTends, setTend } from '../lib/raven/tools/tend.js'
 import { RAVEN_CHANNEL, type RavenNotice, type RavenNoticeClear } from '../lib/raven/types.js'
+import { scheduleView, setRavenSchedule } from '../lib/raven/schedule.js'
 
 // Raven's thread (lib/raven/run.ts) for the app: the one conversation in the
 // Raven tab, its live state, Brendon's attachments, Stop, and the doors in
@@ -183,6 +184,19 @@ router.get('/raven/settings', h((_req, res) => {
 router.post('/raven/settings', h((req, res) => {
   setRavenSettings(req.body)
   res.json(ravenPickView())
+}))
+
+// ----------------------------------------------------------- schedule ----
+// Raven's own clock (lib/raven/schedule.ts): the night shift, the day check times and the morning report, with
+// one switch for all of it. { on?, night?, watch?, report?, reset? }; times are "HH:MM" New York time, '' for none.
+
+router.get('/raven/schedule', h((_req, res) => {
+  res.json(scheduleView())
+}))
+
+router.post('/raven/schedule', h((req, res) => {
+  setRavenSchedule(req.body)
+  res.json(scheduleView())
 }))
 
 // ---------------------------------------------------------- needs you ----

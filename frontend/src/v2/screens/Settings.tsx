@@ -21,6 +21,7 @@ import {
 import { Hero, useHeroId, type HeroId } from '../kit/hero'
 import { classicPages } from '../../features/apply'
 import { PushToTalkRow, RavenWidgetRow } from '../kit/raven'
+import { RavenScheduleRow } from '../kit/ravenSchedule'
 import './settings.css'
 
 // Settings (/m/settings, the strip's gear): glass plates for Valkyrie's own
@@ -930,6 +931,8 @@ function DeviceRows({ i }: { i: number }) {
       {/* Raven's voice input: the key held to talk on this device (kit/raven.tsx) */}
       <PushToTalkRow />
       <RavenWidgetRow />
+      {/* when Raven wakes on its own: night shift, day checks, morning report (kit/ravenSchedule.tsx) */}
+      <RavenScheduleRow />
       {/* temporary, like the classic Settings' section: which link shape opens an item on our Plex server */}
       <div className="st-row">
         <Icon name="watch" size={15} tone={plexOpen ? 'fg' : 'dim'} glow={plexOpen} className="st-row-icon" />

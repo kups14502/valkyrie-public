@@ -189,6 +189,28 @@
 .st-warn[data-tone='acc2'] { color: var(--acc2); }
 .st-warn b { color: var(--text); font-weight: 600; }
 
+/* Raven schedule (kit/ravenSchedule.tsx): a row per wake, its times, what it does */
+.st-rows > .st-sched { border-top: 0; padding: 0 0 10px 25px; }
+.st-sched-row { display: grid; grid-template-columns: 13.5ch auto 1fr; align-items: center; gap: 4px 10px; min-height: 36px; font-size: 12px; line-height: 15px; }
+.st-sched-row + .st-sched-row { border-top: 1px solid color-mix(in srgb, var(--fg) 10%, transparent); }
+.st-sched-name { font-weight: 600; color: var(--text); }
+.st-sched-times { display: flex; flex-wrap: wrap; gap: 6px; }
+.st-sched-note { min-width: 0; font-size: 10.5px; line-height: 14px; color: var(--dim); text-wrap: pretty; }
+.st-sched[data-off] .st-sched-times { opacity: .55; }
+.st-sched > .st-warn { margin-top: 6px; }
+.st-time {
+  height: 28px; padding: 0 6px; border: 1px solid var(--line); border-radius: 0; background: color-mix(in srgb, var(--fg) 4%, transparent);
+  font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; letter-spacing: .04em; color: var(--text); color-scheme: dark;
+}
+.st-time:focus-visible { outline: 1px solid var(--fg); outline-offset: 0; }
+.st-time:disabled { opacity: .5; }
+.st-sched-log { padding-left: 0; margin-top: 4px; }
+.st-sched-log code { font-size: 10.5px; color: var(--text); }
+@container st (max-width: 520px) {
+  .st-sched-row { grid-template-columns: 1fr; padding: 6px 0; }
+}
+@media (pointer: coarse) { .st-time { font-size: 16px; height: 34px; } }
+
 /* the devices with notifications on: one row each, Forget at the end */
 .st-devs { list-style: none; margin: 0; padding: 0 0 4px 25px; }
 .st-rows > .st-devs { border-top: 0; }

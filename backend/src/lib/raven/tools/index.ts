@@ -4,6 +4,8 @@ import { closeQuietJobs } from './autoclose.js'
 import { registerLightScheduleTool, registerLightTools } from './lights.js'
 import { registerMediaTools } from './media.js'
 import { registerNeedsTools } from './needs.js'
+import { registerNightTools } from './night.js'
+import { registerQwenTools } from './qwen.js'
 import { registerSessionTools, sessionsSnapshot, sessionsState, sessionTitles, titleFor, type RavenMain, type RavenWatch } from './sessions.js'
 import { registerThorFileTools } from './thorfiles.js'
 import { registerThreadTools } from './thread.js'
@@ -32,6 +34,8 @@ import { registerWorkTools } from './work.js'
 //   lights.ts    the Home Assistant lights through Valkyrie's light engine: list, set, one-time sunrise ramps, and the standing schedule
 //   work.ts      tasks, projects, tickets per work area, inbox, calendar (and a new event), the morning brief
 //   needs.ts     Needs you, the list beside the thread of what waits on Brendon: Raven's own rows (add, list, update, done)
+//   qwen.ts      thor's local model: free or busy and why, and a job handed to it (only while thor's GPU is free)
+//   night.ts     the night shift: the backlog (read, add, mark) and the log of what jobs shipped, for the morning report
 
 export type { RavenMain, RavenWatch }
 export { needsSnapshot } from './needs.js'
@@ -50,6 +54,8 @@ export const registerRavenTools: RavenToolGroup = (server, ctx) => {
   registerLightScheduleTool(server, ctx)
   registerWorkTools(server, ctx)
   registerNeedsTools(server, ctx)
+  registerQwenTools(server, ctx)
+  registerNightTools(server, ctx)
 }
 
 /** Starts what runs beside Raven: the relay watcher, and after each of its passes the jobs' auto-close. Called once by startRaven. */

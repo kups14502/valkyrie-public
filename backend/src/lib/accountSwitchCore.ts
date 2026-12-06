@@ -436,8 +436,13 @@ const TAIL_SKIP_RE = /^(?:\s*$|\s*[✻✶✳✢✽·*] |\s*Continuing automatica
 // hid the prompt box of an idle pane for hours on 2026-12-03, and the pane
 // read as asking. Every rule run comes out onto a line of its own, except one
 // drawn into a box (╭───╮, ├───┤), whose corners are box-drawing characters.
-const GLUED_BEFORE_RULE_RE = /(?<=[^\s─-╿][ \t]*)(?=─{8,})/g
-const GLUED_AFTER_RULE_RE = /(─{8,})[ \t]*(?=[^\s─-╿])/g
+// The padding is any blank but a newline: Claude Code writes its prompt as ">"
+// and a no-break space (U+00A0), and on 2026-12-06 two working panes on thor
+// came back as "> " plus 118 spaces glued to the rule under the box. A
+// [ \t] pad stopped at the no-break space, the box was never found, and
+// session_send refused both as asking (their footers said "← 5 agents").
+const GLUED_BEFORE_RULE_RE = /(?<=[^\s─-╿][^\S\n]*)(?=─{8,})/g
+const GLUED_AFTER_RULE_RE = /(─{8,})[^\S\n]*(?=[^\s─-╿])/g
 
 export function unglueRules(line: string): string[] {
   return line.replace(GLUED_BEFORE_RULE_RE, '\n').replace(GLUED_AFTER_RULE_RE, '$1\n').split('\n')

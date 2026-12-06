@@ -19,12 +19,15 @@ import { liveKey, liveTag, replaceLive, SOURCE_RE } from './notices.js'
 import { threadAuthor } from './history.js'
 import { messageProposalIds, proposalsOf } from './proposalRead.js'
 import { ravenBrief } from './brief.js'
-import { humanSize, pruneRavenFiles, ravenFilesFor } from './files.js'
+import { getRavenFile, humanSize, pruneRavenFiles, ravenFilesFor } from './files.js'
 import {
   effortFor, effortRefused, errorText, fallbackFor, isEffortError, isUnknownModelError, markBadModel, modelFor, modelLabel, wantedModel,
 } from './models.js'
 import { chooseRoute, needsRouter, ravenSettings, type Route } from './settings.js'
 import { ravenPush } from './push.js'
+import {
+  clock12, JOB_CAP, markReported, morningReport, NO_RESTART_ET, PROACTIVE_TARGETS, setWatchLabel, startRavenSchedule, watchLabel, type ScheduledWake,
+} from './schedule.js'
 import { needsSnapshot, ravenSnapshot, startRavenTools } from './tools/index.js'
 import { noteRavenTurn, startVaultMemory, vaultContext, wakingText } from './vaultMemory.js'
 import {
@@ -47,7 +50,11 @@ export type RavenRunState = {
   status: RavenStatus; statusNote: string; tier: RavenTier | null; model: string | null; effort: RavenEffort | null; lastRunAt: string | null
 }
 /** What a feature gives Raven (featureTypes.ts `raven`), handed over by index.ts. */
-export type RavenFeature = { id: string; tools?: RavenToolGroup; status?: () => string | Promise<string> }
+export type RavenFeature = {
+  id: string; tools?: RavenToolGroup; status?: () => string | Promise<string>
+  /** what Raven's day check looks at for this feature (lib/raven/schedule.ts): the check's name, and its orders in the prompt */
+  watch?: { label?: string; check: string }
+}
 
 const HOURLY_CAP = Number(process.env.RAVEN_HOURLY_CAP || 60)
 const DAILY_CAP = Number(process.env.RAVEN_DAILY_CAP || 400)
@@ -318,6 +325,8 @@ const isBrendonEvent = (e: AgentEvent) => baseKind(e.kind) === 'message' && e.pa
 /** What a watched session wrote (lib/raven/tools/watch.ts): Brendon has not seen it, only Raven reads it. */
 const isSessionEvent = (e: AgentEvent) => baseKind(e.kind) === 'session_reply' || baseKind(e.kind) === 'session_progress'
 const isTendEvent = (e: AgentEvent) => baseKind(e.kind) === 'session_tend'
+/** Raven's own clock (lib/raven/schedule.ts): a night shift or a day check. */
+const isScheduleEvent = (e: AgentEvent) => baseKind(e.kind) === 'schedule'
 const brendonIds = (events: AgentEvent[]) => events.filter(isBrendonEvent).map((e) => Number(e.payload.messageId)).filter((n) => Number.isFinite(n) && n > 0)
 
 const capNoteKey = 'raven:cap-note'
@@ -363,6 +372,16 @@ export function errorLine(e: unknown): string {
 const NO_REPLY_RE = /^[`*_]*\(\s*no reply\s*\)[`*_]*\.?$/i
 const isSilent = (text: string) => !text.trim() || NO_REPLY_RE.test(text.trim())
 
+/** The wake a schedule event in this run carries (the newest when two are open); null when none woke it. */
+function scheduledOf(events: AgentEvent[]): ScheduledWake | null {
+  const e = events.filter(isScheduleEvent).at(-1)
+  if (!e) return null
+  const p = e.payload
+  const kind = p.kind === 'night' || p.kind === 'watch' ? p.kind : null
+  if (!kind || typeof p.wake !== 'string') return null
+  return { wake: p.wake, kind, at: str(p.at), day: str(p.day) }
+}
+
 /** One run over every open event. Returns true when more arrived meanwhile. */
 async function runOnce(): Promise<boolean> {
   const events = openEvents(RAVEN_ID)
@@ -400,6 +419,7 @@ async function runOnce(): Promise<boolean> {
   run.ctx = {
     runId,
     fromBrendon,
+    ...(scheduledOf(events) ? { scheduled: scheduledOf(events)! } : {}),
     hop: run.hop,
     acted: () => { run.acted++ },
     post: (text, opts) => {
@@ -808,6 +828,9 @@ function renderEvent(e: AgentEvent, cut = 0, textMax = Infinity): string {
       return renderSession(e, cut, retry)
     case 'session_tend':
       return renderTend(p, retry)
+    case 'schedule':
+      return `- Your ${p.kind === 'night' ? 'night shift' : watchLabel()} (${str(p.at) ? `${clock12(str(p.at))} ET` : 'scheduled'}, ${str(p.day)})${retry}: `
+        + `you may start ${JOB_CAP[p.kind === 'night' ? 'night' : 'watch']} job(s) on your own this run.`
     case 'message':
       return `- A message from ${str(p.from) || 'someone'}: ${str(p.text)}${retry}`
     default:
@@ -903,6 +926,32 @@ const TEND_NOW = 'A check of a session you tend woke you: Brendon is asleep or a
   + 'ended: tell him in one line. Tell Brendon only what he must know when he is back (it failed for good, it needs his decision, it ended); '
   + 'otherwise your whole final answer is exactly (no reply).'
 
+// Brendon, 2026-12-06 3:33 AM ET: Raven works on his own things without a prompt: Valkyrie, its features, his apps,
+// never his employer's work; short reports and previews. The job rules go after each job's prompt (schedule.ts jobRules).
+const JOBS_HOW = `How to start a job: backlog lists the items; pick open ones (never one marked started), the most valuable that one Claude session can `
+  + `finish, test and ship in a few hours, the backlog's first sections first (Valkyrie visual improvements are what he most wants to see). `
+  + `For each: session_start target ${PROACTIVE_TARGETS.join(' or ')} (valkyrie for anything in the Valkyrie repo, its features included; personal `
+  + `for his other apps), with a short label and a prompt that names the item and what done looks like; the job rules (branch, tests, ship, undo, `
+  + `screenshots, thor and mimir for heavy work, no money, nothing outward, never his employer's work) go after it for you. Then backlog_mark it `
+  + `started with the pane. Never a second job on the same thing as one running (sessions lists them). Never anything for his work areas, his `
+  + `clients, mail, tickets, money, lights, calendar or media: those gates stay closed in this run. `
+const NIGHT_NOW = `Your night shift woke you: Brendon is asleep. Read your backlog and start up to ${JOB_CAP.night} jobs from it. ${JOBS_HOW}`
+  + `Nothing worth a job tonight, or thor is not answering: start nothing. The jobs' answers wake you later: night_log each, then session_stop it. `
+  + `His morning report goes out by itself, so your whole final answer is exactly (no reply) unless something needs him before morning.`
+
+/** The day check's orders: what each feature asks Raven to look at (its raven.watch), then the job it may start. */
+function watchNow(): string {
+  const asks = features.filter((f) => f.watch?.check).map((f) => `${f.id}: ${f.watch!.check.trim()}`)
+  return [
+    `Your ${watchLabel()} woke you.`,
+    asks.length ? `Check what the features ask: ${asks.join(' ')}` : 'Check the live snapshot: each feature\'s status line, its agents and its Needs you rows.',
+    'Something stalled with no progress since your last look: agent_ask the agent that owns it to act. Tell Brendon only what changed for real '
+      + '(money, a launch, a failure that needs him, a decision), in one to three lines; otherwise (no reply).',
+    `You may also start ${JOB_CAP.watch} job from the backlog when one fits and none of yours runs. ${JOBS_HOW}`
+      + `Never restart valkyrie-api from ${NO_RESTART_ET}.`,
+  ].join(' ')
+}
+
 const SESSIONS_NOW = 'He has not seen what the watched sessions wrote: only you read it, and what you say is all he gets of it. '
   + 'Read every line. Tell him only what matters, in one to four plain lines in your own words: a job finished or shipped (say the version), '
   + 'failed or blocked, needs him (a question, a permission, an approval, a device update or an app reload), something risky '
@@ -917,7 +966,8 @@ async function buildPrompt(events: AgentEvent[], fromBrendon: boolean, mustAnswe
   const cuts = sessionCuts(events)
   const sessions = events.some(isSessionEvent)
   const tends = events.some(isTendEvent)
-  const others = events.some((e) => !isBrendonEvent(e) && !isSessionEvent(e) && !isTendEvent(e))
+  const wake = scheduledOf(events)
+  const others = events.some((e) => !isBrendonEvent(e) && !isSessionEvent(e) && !isTendEvent(e) && !isScheduleEvent(e))
   const prompt = [
     `Now: ${nyNowLine()}.`,
     '## What woke you',
@@ -942,6 +992,7 @@ async function buildPrompt(events: AgentEvent[], fromBrendon: boolean, mustAnswe
         'Brendon did not write this time.',
         sessions ? SESSIONS_NOW : '',
         tends ? TEND_NOW : '',
+        wake ? (wake.kind === 'night' ? NIGHT_NOW : watchNow()) : '',
         // an agent's post and a notice are already in the thread: repeating them is a second row and a second buzz
         others ? 'An agent\'s post or a notice that woke you is already in the thread where he reads it: never repeat it. '
           + 'Answer it only when it needs a decision or a fact from you that the post does not give him, in one or two lines.' : '',
@@ -958,6 +1009,18 @@ function postBrief(day: string, text: string): void {
   setKv('raven:brief-day', day)
   ensureRavenChannel()
   ravenMessage(text, { meta: { relay: { kind: 'system', from: 'brief', label: 'Morning brief' } }, push: true, title: 'Morning brief' })
+}
+
+/** 7:30 AM ET (lib/raven/schedule.ts): what the night's jobs shipped, one post with their screenshots; none shipped, no post. */
+export function postMorningReport(now = Date.now()): Message | null {
+  const r = morningReport(now, (id) => getRavenFile(id)?.file ?? null)
+  markReported(now)
+  if (!r) return null
+  ensureRavenChannel()
+  return ravenMessage(r.text, {
+    meta: { ...(r.files.length ? { files: r.files } : {}), relay: { kind: 'system', from: 'nightshift', label: 'Night shift' } },
+    push: true, title: 'Night shift',
+  })
 }
 
 /** Starts Raven: the thread, the hooks other code posts and wakes through, the tools' watcher. Once. */
@@ -977,6 +1040,8 @@ export function startRaven(feats: RavenFeature[] = []): void {
   setRavenPoster((text, opts) => { ensureRavenChannel(); ravenMessage(text, { refs: opts?.refs, meta: opts?.meta, push: opts?.push }) })
   setRavenWaker((kind, payload) => queueRavenEvent(kind, payload, Number(payload.hop) || 0))
   onBriefWritten(postBrief)
+  setWatchLabel(features.find((f) => f.watch?.label)?.watch?.label)
+  startRavenSchedule({ wake: (w) => queueRavenEvent('schedule', w), report: postMorningReport })
   try { startRavenTools() } catch (e) { console.error('[raven] tools:', (e as Error).message) }
   try { startVaultMemory({ busy: ravenBusy }) } catch (e) { console.error('[raven] vault memory:', (e as Error).message) }
 

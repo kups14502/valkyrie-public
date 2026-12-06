@@ -254,7 +254,7 @@ server.listen(PORT, BIND, () => {
   setNeedFeeds(FEATURES.flatMap((f) => (f.raven?.needs ? [{ id: f.id, needs: f.raven.needs }] : [])))
   // Raven, Brendon's assistant in the Raven tab, with what each feature gives it; RAVEN_OFF=1 keeps it idle
   if (process.env.RAVEN_OFF !== '1') {
-    startRaven(FEATURES.flatMap((f) => (f.raven ? [{ id: f.id, tools: f.raven.tools, status: f.raven.status }] : [])))
+    startRaven(FEATURES.flatMap((f) => (f.raven ? [{ id: f.id, tools: f.raven.tools, status: f.raven.status, watch: f.raven.watch }] : [])))
   }
 })
 
