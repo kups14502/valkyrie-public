@@ -79,6 +79,10 @@
 //            corner button beside it, a send carrying the Raven screen's body (source app), Raven
 //            working then the reply in the block (and read there), the heading opening /m/raven,
 //            no scroll on a monitor or the landscape iPad, nothing wider than the screen.
+//            `dash:raven-lines` (phone, 1440x900, 2560x1440): long lines with a long web address,
+//            whole lines only (no row cut by the window's top or bottom edge, the monitor's window
+//            scrolling), Raven's newest line last and in view, each address a short x.com/… link
+//            to the whole address (its stop left out) and no raw address in the block.
 
 import { sleep } from '../lib/cdp.mjs'
 import { layoutReport } from '../lib/checks.mjs'
@@ -1703,6 +1707,82 @@ function ravenBlockTests() {
   return out
 }
 
+// a long address, as a shared post's link comes in
+const LONG_URL = 'https://x.com/someone/status/2128630900128919922/video/1?a=jUgYTEe3OrfOjNmQqFg&s=46'
+
+/** The Raven block's rows against its window: any row an edge runs through, the newest line, the links. */
+function ravenLinesSnap() {
+  const rv = document.querySelector('.vl-page[data-active] .hm-rv')
+  const log = rv?.querySelector('.hm-rv-log')
+  const inner = log?.firstElementChild
+  if (!rv || !log || !inner) return null
+  const lb = log.getBoundingClientRect()
+  const H = lb.height
+  // every row's who label and text, in the window's own px (rects on both sides, so the app's zoom cancels)
+  const rows = [...inner.children].filter((k) => !k.classList.contains('hm-rv-sep')).map((k) => {
+    const b = k.getBoundingClientRect()
+    return { text: k.textContent.slice(0, 50), top: b.top - lb.top, bottom: b.bottom - lb.top }
+  })
+  const cut = rows.filter((r) => (r.top < -1 && r.bottom > 1) || (r.top < H - 1 && r.bottom > H + 1))
+    .map((r) => `${JSON.stringify(r.text)} at ${Math.round(r.top)}..${Math.round(r.bottom)} in 0..${Math.round(H)}`)
+  const last = [...rv.querySelectorAll('.hm-rv-text')].at(-1)
+  const b = last?.getBoundingClientRect()
+  return {
+    cut,
+    scrolls: log.scrollHeight > log.clientHeight + 1,
+    atEnd: log.scrollTop + log.clientHeight >= log.scrollHeight - 2,
+    last: last?.textContent ?? null,
+    lastWho: last?.dataset.who ?? null,
+    lastInView: b ? b.top >= lb.top - 1 && b.bottom <= lb.bottom + 1 : false,
+    links: [...rv.querySelectorAll('.hm-rv-text a')].map((a) => ({ text: a.textContent, href: a.getAttribute('href'), target: a.target })),
+    raw: /https?:\/\//.test(rv.innerText),
+    stop: [...rv.querySelectorAll('.hm-rv-text')].some((p) => /x\.com\/…\. The video/.test(p.textContent)),
+  }
+}
+
+function ravenLinesTests() {
+  return ['phone', 'laptop', 'desk1440'].map((device) => ({
+    name: `dash:raven-lines:${device}`,
+    group: 'dashboard',
+    device,
+    timeout: 240_000,
+    async run(t) {
+      const page = await t.page()
+      const st = ravenBackend(page)
+      // after the fake's own lines, two more exchanges long enough that a monitor's window scrolls: an older
+      // reply of several lines with a long address in it, then his newest line with one and Raven's short reply
+      const now = Date.now()
+      const at = (min) => new Date(now - min * 60_000).toISOString()
+      const sonnet = { model: 'claude-sonnet-5-5', effort: 'low' }
+      st.messages.push(
+        { id: 110, author: 'brendon', text: 'Where did the clip from last night end up, and did the notes about who posted it come with it?', createdAt: at(4), refs: [], meta: { source: 'app' }, proposal: null },
+        {
+          id: 111, author: 'raven', createdAt: at(3), refs: [], meta: { ...sonnet, replyTo: 110 }, proposal: null,
+          text: `Saved it from ${LONG_URL}. The video is in your uploads folder and the notes sit next to it, with the time it went up, who posted it, and the three replies under it that you asked about earlier in the evening.`,
+        },
+        { id: 112, author: 'brendon', text: `Download this one too and send it to me when it is ready ${LONG_URL}`, createdAt: at(2), refs: [], meta: { source: 'app' }, proposal: null },
+        { id: 113, author: 'raven', text: 'Done. It is in your uploads folder.', createdAt: at(1), refs: [], meta: { ...sonnet, replyTo: 112 }, proposal: null },
+      )
+      await page.goto('/m/dashboard')
+      await shellUp(page)
+      await page.waitFor(() => document.querySelector('.vl-page[data-active] .hm-rv .hm-rv-x'), { timeout: 90_000, message: 'the Raven block did not show the last exchange' })
+      await sleep(2500)
+      const s = await page.eval(ravenLinesSnap)
+      if (!s) return t.check(false, 'the Raven block has no exchange window')
+      const monitor = device !== 'phone'
+      t.check(!s.cut.length, `on the ${device} the window's edge cuts ${s.cut.join('; ')}`)
+      if (monitor) t.check(s.scrolls, `on the ${device} the lines fit without a scroll, so the window's top edge was not tried`)
+      t.check(s.last === 'Done. It is in your uploads folder.' && s.lastWho === 'raven' && s.lastInView && s.atEnd,
+        `on the ${device} the last line is ${JSON.stringify(s.last)} (${s.lastWho}${s.lastInView ? '' : ', out of view'}${s.atEnd ? '' : ', not scrolled to the end'}), want Raven's newest reply in view`)
+      t.check(s.links.length === (monitor ? 2 : 1), `on the ${device} the block has ${s.links.length} links, want ${monitor ? 2 : 1}`)
+      for (const l of s.links) t.check(l.text === 'x.com/…' && l.href === LONG_URL && l.target === '_blank', `a link reads ${JSON.stringify(l)}, want x.com/… to ${LONG_URL} in a new window`)
+      t.check(!s.raw, `on the ${device} a raw web address shows in the block`)
+      if (monitor) t.check(s.stop, `on the ${device} the stop after the older reply's address is not left after its link`)
+      await t.shot(page, 'lines')
+    },
+  }))
+}
+
 export function dashboardTests() {
-  return [...lightsTests(), ...lightsTabTests(), ...tradeTests(), ...mediaTests(), ...layoutTests(), ...calendarTests(), ...calendarEdgeTests(), ...deviceTests(), ...carTests(), ...ravenBlockTests()]
+  return [...lightsTests(), ...lightsTabTests(), ...tradeTests(), ...mediaTests(), ...layoutTests(), ...calendarTests(), ...calendarEdgeTests(), ...deviceTests(), ...carTests(), ...ravenBlockTests(), ...ravenLinesTests()]
 }

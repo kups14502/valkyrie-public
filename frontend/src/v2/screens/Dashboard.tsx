@@ -1448,7 +1448,15 @@ function ravenPlain(m: RavenMsg): string {
   let gap = false
   for (const raw of m.text.replace(/```[\s\S]*?```/g, ' ').split('\n')) {
     const item = LIST_MARK.test(raw.trim())
-    const line = raw.trim().replace(LIST_MARK, '').replace(/^(#+|>)\s*/, '').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/\*+|`+|~~|__/g, '').trim()
+    // a web address keeps its own marks (a __ or a * in its path) while the Markdown ones go; ravenRich shows it short
+    const urls: string[] = []
+    const line = raw.trim().replace(LIST_MARK, '').replace(/^(#+|>)\s*/, '').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+      .replace(/<(https?:\/\/[^\s<>]+)>/g, '$1')
+      .replace(URL_RE, (u) => {
+        const href = urlOf(u)
+        return `\uE000${urls.push(href) - 1}\uE000${u.slice(href.length)}`
+      })
+      .replace(/\*+|`+|~~|__/g, '').replace(/\uE000(\d+)\uE000/g, (_, k: string) => urls[Number(k)]).trim()
     if (!line) {
       gap = true
       continue
@@ -1460,8 +1468,93 @@ function ravenPlain(m: RavenMsg): string {
   return out || (n ? `${n} ${n === 1 ? 'file' : 'files'}` : '')
 }
 
-/** the Raven block's exchange window: data-more (a faded top edge) while it is scrolled past its first line */
+/** a web address in a line, up to the next space or quote; urlOf cuts what follows it */
+const URL_RE = /https?:\/\/[^\s<>"'`]+/g
+
+/**
+ * The address itself out of a URL_RE match: a stop or a Markdown mark at its end is the sentence's, and a
+ * closing bracket is the address's own only while it has its opening one (a page title like Foo_(bar)).
+ */
+function urlOf(match: string): string {
+  let href = match.replace(/[.,;:!?*_~]+$/, '')
+  const opens = (s: string) => s.match(/[([{]/g)?.length ?? 0
+  const closes = (s: string) => s.match(/[)\]}]/g)?.length ?? 0
+  while (/[)\]}]$/.test(href) && opens(href) < closes(href)) href = href.slice(0, -1).replace(/[.,;:!?*_~]+$/, '')
+  return href
+}
+
+/** "x.com/…": the address's host, with "/…" when it goes past the host's own front page */
+function shortUrl(u: URL): string {
+  const host = u.host.replace(/^www\./, '')
+  return u.pathname.length > 1 || u.search || u.hash ? `${host}/…` : host
+}
+
+/**
+ * A line for the block with each web address as a short link to it (x.com/…, the whole address on hover),
+ * so a long one never fills the clamped lines with its path.
+ */
+function ravenRich(text: string): ReactNode {
+  const out: ReactNode[] = []
+  let at = 0
+  for (const m of text.matchAll(URL_RE)) {
+    const href = urlOf(m[0])
+    let url: URL
+    try {
+      url = new URL(href)
+    } catch {
+      continue
+    }
+    const start = m.index ?? 0
+    if (start > at) out.push(text.slice(at, start))
+    out.push(<a key={start} className="hm-rv-link" href={url.href} target="_blank" rel="noopener noreferrer" title={href}>{shortUrl(url)}</a>)
+    at = start + href.length
+  }
+  if (!out.length) return text
+  if (at < text.length) out.push(text.slice(at))
+  return out
+}
+
+/** the Raven block's exchange window: data-more (a hairline on its top edge) while it is scrolled past its first line */
 const moreAbove = (el: HTMLElement) => el.toggleAttribute('data-more', el.scrollTop > 1)
+
+/**
+ * A monitor: the exchange window's height set so its top edge lies on a message's top, never through a line
+ * (the bottom of an older message cut in half): the newest messages that fit whole under its max height, or,
+ * when the newest one alone is taller, its last lines that fit. No height of its own while everything fits.
+ */
+function fitWhole(el: HTMLElement) {
+  const cap = parseFloat(getComputedStyle(el).maxHeight)
+  const inner = el.firstElementChild
+  if (!(inner instanceof HTMLElement) || !(cap > 0) || inner.offsetHeight <= cap) {
+    el.style.removeProperty('height')
+    return
+  }
+  const full = inner.offsetHeight
+  // layout offsets, not client rects: the build-in turns the block in 3D as the page opens
+  const at = (n: Element | null) => (n instanceof HTMLElement ? n.offsetTop - inner.offsetTop : Infinity)
+  const rows = [...inner.querySelectorAll<HTMLElement>('.hm-rv-text')]
+  let top = full
+  for (let k = rows.length - 1; k >= 0; k--) {
+    // a row: the who label and the text beside it (baseline aligned, so either can sit higher)
+    const p = rows[k]
+    const t = Math.min(at(p), at(p.previousElementSibling))
+    if (full - t > cap) break
+    top = t
+  }
+  const last = rows.at(-1)
+  if (top === full && last) {
+    const lh = parseFloat(getComputedStyle(last).lineHeight) || 19
+    const t = at(last)
+    top = t + Math.ceil((full - t - cap) / lh) * lh
+  }
+  el.style.height = `${Math.ceil(full - top)}px`
+}
+
+/** the window on its newest line, whole lines only */
+const toEnd = (el: HTMLElement) => {
+  el.scrollTop = el.scrollHeight
+  moreAbove(el)
+}
 
 /** the height a monitor's left column keeps for the calendar under Raven: its head, Today with the next event, the tasks line, "+N more" */
 const CAL_ROOM = 200
@@ -1573,28 +1666,39 @@ function RavenBlock({ active, i, turns = 1 }: { active: boolean; i: number; turn
   // a reply is due: a line sent from here has none yet, or Raven is at work
   const due = busy || (!!sentId && me?.id === sentId && !reply)
   if (due !== live) setLive(due)
-  // the window opens on the newest line, and comes back to it when a line lands or Raven starts or stops;
-  // data-more fades its top edge while there is more above
+  // the window opens on the newest line with whole lines at its top, and comes back to it when a line lands,
+  // Raven starts or stops, or the room it has changes; data-more draws a hairline on its top edge while there is more above
   const shown = list.map((x) => `${x.me?.id ?? 0}.${x.reply?.id ?? 0}`).join()
-  useLayoutEffect(() => {
-    const el = log.current
-    if (!el) return
-    el.scrollTop = el.scrollHeight
-    moreAbove(el)
-  }, [shown, busy])
-  // and when the window itself changes size (on a monitor it gives way to the blocks under it)
   const hasLog = !!page && list.length > 0
+  const room = useLogRoom(sec, log, turns > 1 && hasLog)
   useLayoutEffect(() => {
     const el = log.current
     if (!el) return
+    fitWhole(el)
+    toEnd(el)
+  }, [shown, busy, room])
+  // and when the window or its lines change size (on a monitor it gives way to the blocks under it, a font lands,
+  // the width wraps the lines anew); the new height waits a frame, since a height set inside the observer's
+  // own call would size the blocks it watches (useLogRoom's) in the same pass
+  useLayoutEffect(() => {
+    const el = log.current
+    if (!el) return
+    let raf = 0
     const ro = new ResizeObserver(() => {
-      el.scrollTop = el.scrollHeight
-      moreAbove(el)
+      toEnd(el)
+      cancelAnimationFrame(raf)
+      raf = requestAnimationFrame(() => {
+        fitWhole(el)
+        toEnd(el)
+      })
     })
     ro.observe(el)
-    return () => ro.disconnect()
+    if (el.firstElementChild) ro.observe(el.firstElementChild)
+    return () => {
+      ro.disconnect()
+      cancelAnimationFrame(raf)
+    }
   }, [hasLog])
-  const room = useLogRoom(sec, log, turns > 1 && hasLog)
 
   // a reply to a line sent from here is read once it shows (the quick sheet's rule), so the tab's badge does not count it
   const replyId = sentId && me?.id === sentId ? reply?.id ?? 0 : 0
@@ -1629,13 +1733,13 @@ function RavenBlock({ active, i, turns = 1 }: { active: boolean; i: number; turn
                 {x.me && (
                   <>
                     <span className="hm-rv-who">You</span>
-                    <p className="hm-rv-text" data-who="me">{ravenPlain(x.me)}</p>
+                    <p className="hm-rv-text" data-who="me">{ravenRich(ravenPlain(x.me))}</p>
                   </>
                 )}
                 {x.reply ? (
                   <>
                     <span className="hm-rv-who">Raven</span>
-                    <p className="hm-rv-text" data-who="raven" data-error={x.reply.meta.error ? '' : undefined}>{ravenPlain(x.reply)}</p>
+                    <p className="hm-rv-text" data-who="raven" data-error={x.reply.meta.error ? '' : undefined}>{ravenRich(ravenPlain(x.reply))}</p>
                   </>
                 ) : k === list.length - 1 && (
                   <>

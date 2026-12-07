@@ -66,14 +66,14 @@ export function extractJson(text: string): unknown | null {
 
 type Cred = { id: string; env: Record<string, string> }
 
-/** What to try: pool tokens by room, then the profiles (the configured one first). poolOnly: the pool tokens alone. */
-function creds(scratch: string, poolOnly = false): Cred[] {
-  const pool = poolTokensByRoom().map((t): Cred => ({
+/** What to try: pool tokens by room, then the profiles (the configured one first). poolOnly: the pool tokens alone. only: these pool tokens (by id) alone. */
+function creds(scratch: string, poolOnly = false, only?: string[]): Cred[] {
+  const pool = poolTokensByRoom().filter((t) => !only || only.includes(t.id)).map((t): Cred => ({
     id: `${t.id} (pool)`,
     // a config dir of its own, so the token run never touches a profile's files
     env: { CLAUDE_CODE_OAUTH_TOKEN: t.token, CLAUDE_CONFIG_DIR: path.join(scratch, 'cfg') },
   }))
-  if (poolOnly) return pool.slice(0, 3)
+  if (poolOnly || only) return pool.slice(0, 3)
   const want = process.env.ASSIST_CLAUDE_ACCOUNT || process.env.MEALS_CLAUDE_ACCOUNT
   const first = CLAUDE_ACCOUNTS.find((a) => a.id === want) ?? CLAUDE_ACCOUNTS[0]
   const profiles = [first, ...CLAUDE_ACCOUNTS.filter((a) => a !== first)].filter(Boolean)
@@ -195,14 +195,15 @@ export type SpawnVia = (args: string[], o: { timeout: number; env: Record<string
 /**
  * input: the prompt on stdin, for args that hold no prompt (one past the 128 KB a Linux argument can carry).
  * spawnVia: the run goes to another host's CLI instead of this one's; only pool tokens go (a profile's folder is here).
+ * pool: only these pool tokens (by id), never a profile: a run that holds a token of its own.
  */
-export async function runClaude(args: string[], opts: { cwd: string; scratch: string; timeoutMs: number; retryable: (why: string) => boolean; signal?: AbortSignal; env?: 'inherit' | 'minimal'; input?: string; spawnVia?: SpawnVia }): Promise<CliRun> {
+export async function runClaude(args: string[], opts: { cwd: string; scratch: string; timeoutMs: number; retryable: (why: string) => boolean; signal?: AbortSignal; env?: 'inherit' | 'minimal'; input?: string; spawnVia?: SpawnVia; pool?: string[] }): Promise<CliRun> {
   const cli = opts.spawnVia ? 'via' : CLI_CANDIDATES.find((c) => existsSync(c))
   if (!cli) throw new ClaudeCliError('the claude CLI is not installed on this host')
   const errors: string[] = []
   const details: string[] = []
   let spent: number | null = null
-  const list = opts.spawnVia ? creds(opts.scratch, true) : creds(opts.scratch)
+  const list = opts.spawnVia || opts.pool ? creds(opts.scratch, true, opts.pool) : creds(opts.scratch)
   if (!list.length) throw new ClaudeCliError('no Claude pool token has room for a run on a build host')
   for (const p of list) {
     if (opts.signal?.aborted) throw new ClaudeCliError('stopped')

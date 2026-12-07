@@ -44,6 +44,7 @@ export const DEVICES = {
   phone: { w: 390, h: 844, dpr: 3, mobile: true, ua: IPHONE_UA, platform: 'iPhone' },
   landscape: { w: 844, h: 390, dpr: 3, mobile: true, ua: IPHONE_UA, platform: 'iPhone' },
   desktop: { w: 1600, h: 900, dpr: 1, mobile: false },
+  laptop: { w: 1440, h: 900, dpr: 1, mobile: false },
   desk1080: { w: 1920, h: 1080, dpr: 1, mobile: false, zoom: 1.2 },
   desk1440: { w: 2560, h: 1440, dpr: 1, mobile: false, zoom: 1.2 },
   ipad: { w: 820, h: 1180, dpr: 2, mobile: true, ua: IPAD_UA, platform: 'MacIntel' },
