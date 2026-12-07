@@ -620,10 +620,11 @@ function TradeBox({ active, i }: { active: boolean; i: number }) {
 
 // ---------- daily tracker ----------
 
+/** `name` is the plate's text: a soft hyphen where a plate too narrow for the whole word breaks it */
 const TRACK_IDS = [
-  { id: 'supplements', label: 'Supplements' },
-  { id: 'exercise', label: 'Exercise' },
-  { id: 'sf', label: 'SF' },
+  { id: 'supplements', label: 'Supplements', name: 'Supple­ments' },
+  { id: 'exercise', label: 'Exercise', name: 'Exercise' },
+  { id: 'sf', label: 'SF', name: 'SF' },
 ] as const
 
 /** Before this hour a tick is usually for the day that just ended, so the tracker opens on it while it is open. */
@@ -633,6 +634,10 @@ const HOLD_MS = 520
 
 type TrackId = (typeof TRACK_IDS)[number]['id']
 type TickState = { taken: boolean; at: number; known: boolean }
+/** the other day's mark: done, missed (a past day with no tick), open (today, not yet), none (no data read) */
+type DayMark = 'done' | 'missed' | 'open' | 'none'
+const MARK_WORD: Record<DayMark, string> = { done: 'done', missed: 'missed', open: 'not yet', none: 'no data' }
+const dayMark = (o: TickState, past: boolean): DayMark => (!o.known ? 'none' : o.taken ? 'done' : past ? 'missed' : 'open')
 /** the streak before a tick went out, and whether today was complete then */
 type StreakHold = { base: number; allBefore: boolean; settled: boolean }
 type TrackerLib = Record<TrackId, ReturnType<typeof useTrackerDays>>
@@ -702,8 +707,9 @@ const dayName = (key: string, today: string) => cap(dateLabel(key, today))
  * Supplements, Exercise and SF for one day under one streak. The head steps
  * the day (chevrons both ways; Back to today when away from it). Late at night,
  * while yesterday is still open, it opens on yesterday. A plate ticks the day
- * shown; the line under it ticks the other day (yesterday, or today when the
- * day shown is not today) without stepping. Holding Exercise skips its day
+ * shown; the mark under it (done, missed, not yet, no data) is the other day
+ * (yesterday, or today when the day shown is not today), and a tap ticks it
+ * without stepping. Holding Exercise skips its day
  * (the rotation waits a day); holding it again takes the skip back.
  */
 function Tracker() {
@@ -772,7 +778,7 @@ function Tracker() {
     return server(id, day) ?? { taken: false, at: 0, known: false }
   }
 
-  // the line under each plate: yesterday while today is shown, else today
+  // the mark under each plate: yesterday while today is shown, else today
   const otherKey = key === todayKey ? yKey : todayKey
   const items = TRACK_IDS.map((d) => ({ ...d, ...state(d.id, key), other: state(d.id, otherKey) }))
   const allNow = TRACK_IDS.every((d) => state(d.id, todayKey).taken)
@@ -884,7 +890,9 @@ function Tracker() {
     }
     return it.taken ? (it.at > 0 ? `Done ${clock(it.at)}` : 'Done') : 'Not yet'
   }
-  const otherWord = (o: TickState) => (!o.known ? '--' : o.taken ? 'done' : otherKey < todayKey ? 'open' : 'not yet')
+  /** what the mark means, in words: a skipped Exercise day says so rather than missed */
+  const otherWord = (it: (typeof items)[number], m: DayMark) =>
+    (m === 'missed' && it.id === 'exercise' && workout(otherKey) === 'skipped' ? 'skipped' : MARK_WORD[m])
 
   return (
     <section className="hm-sec hm-tracker">
@@ -916,6 +924,8 @@ function Tracker() {
           const isEx = it.id === 'exercise'
           const busy = !!pending[it.id] && pending[it.id]?.key === key
           const altBusy = !!pending[it.id] && pending[it.id]?.key === otherKey
+          const mark = dayMark(it.other, otherKey < todayKey)
+          const word = otherWord(it, mark)
           return (
             <div key={it.id} className="hm-tickw vl-build" style={bi(5 + k)}>
               <Press
@@ -936,22 +946,23 @@ function Tracker() {
               >
                 <span className="hm-tick-top">
                   <Icon name={it.id} size={15} tone={it.taken ? 'ink' : 'dim'} glow={it.taken} className="hm-tick-ic" />
-                  <span className="hm-tick-name">{it.label}</span>
+                  <span className="hm-tick-name">{it.name}</span>
                 </span>
                 <span className="hm-tick-state">{stateLine(it)}</span>
               </Press>
               <Press
                 className="hm-tick-alt"
-                data-on={(it.other.known && it.other.taken) || undefined}
-                data-open={(it.other.known && !it.other.taken) || undefined}
+                data-mark={mark}
                 data-busy={altBusy || undefined}
                 aria-pressed={it.other.taken}
-                aria-label={`${it.label}, ${otherName.toLowerCase()}: ${it.other.taken ? 'done' : 'not done'}`}
+                aria-label={`${it.label}, ${otherName.toLowerCase()}: ${word}`}
+                title={`${otherName}: ${word}`}
                 disabled={!it.other.known || !!pending[it.id]}
                 onPress={() => flip(it.id, otherKey, !it.other.taken)}
               >
-                <i className="hm-tick-box" aria-hidden>{it.other.taken && <Check />}</i>
-                <span className="vl-ellipsis">{otherName}: {otherWord(it.other)}</span>
+                <i className="hm-tick-mark" aria-hidden>
+                  {mark === 'done' ? <Check /> : mark === 'missed' ? <Cross /> : mark === 'none' ? <Dash /> : null}
+                </i>
               </Press>
             </div>
           )
@@ -974,6 +985,22 @@ function Check() {
   return (
     <svg width="9" height="9" viewBox="0 0 10 10" aria-hidden>
       <path d="M1.5 5.2 4 7.6 8.6 2.4" fill="none" stroke="currentColor" strokeWidth="1.6" />
+    </svg>
+  )
+}
+
+function Cross() {
+  return (
+    <svg width="9" height="9" viewBox="0 0 10 10" aria-hidden>
+      <path d="M2.4 2.4 7.6 7.6M7.6 2.4 2.4 7.6" fill="none" stroke="currentColor" strokeWidth="1.6" />
+    </svg>
+  )
+}
+
+function Dash() {
+  return (
+    <svg width="9" height="9" viewBox="0 0 10 10" aria-hidden>
+      <path d="M2.6 5h4.8" fill="none" stroke="currentColor" strokeWidth="1.6" />
     </svg>
   )
 }

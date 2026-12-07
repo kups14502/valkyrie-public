@@ -8,8 +8,9 @@
 //                   search over title, project and folder, resume on thor's screen
 //   AI > Projects   a project's detail: tick and add tasks, cancel and add
 //                   reminders, edit the next action
-//   Dashboard       the tracker's day stepping and the other-day line, hold to
-//                   skip Exercise, the calendar sheet
+//   Dashboard       the tracker's day stepping and the other-day mark (done,
+//                   missed, no data; every name whole at 1440x900 and on the
+//                   phone), hold to skip Exercise, the calendar sheet
 //   Settings        Hero picks the gutter model
 //   System > Hosts  a model-only device (the tablet) shows its x-ray model
 //   Lights          Custom color for one bulb and for the room (one command per pick)
@@ -459,8 +460,8 @@ function dashboardTests() {
         await page.waitFor(`/yesterday: done/.test(${label('Supplements')})`, { message: 'stepping back did not show yesterday' })
         t.check(/Yesterday/i.test(await page.eval(() => document.querySelector('.vl-page[data-active] .hm-step-day')?.textContent ?? '')), 'the day label is not Yesterday')
         t.check(await page.eval(() => !!document.querySelector('.vl-page[data-active] .hm-tr-back')), 'no way back to today')
-        const alt = await page.eval(() => [...document.querySelectorAll('.vl-page[data-active] .hm-tick-alt')].map((e) => e.textContent).join(' | '))
-        t.check(/Today: not yet/.test(alt), `the other-day line reads "${alt}", want today's state`)
+        const alt = await page.eval(() => [...document.querySelectorAll('.vl-page[data-active] .hm-tick-alt')].map((e) => `${e.getAttribute('aria-label')} [${e.dataset.mark}]`).join(' | '))
+        t.check(/Supplements, today: not yet \[open\]/.test(alt), `the other-day mark reads "${alt}", want today's state`)
         // untick yesterday: through today's window
         await page.tap({ sel: '.vl-page[data-active] .hm-tick', text: /Supplements/ })
         const w1 = await waitW(page, 1)
@@ -485,11 +486,75 @@ function dashboardTests() {
         await page.tap({ sel: '.vl-page[data-active] .hm-tick-alt', text: /Supplements/ })
         const w3 = await waitW(page, 3)
         t.check(w3.json.target === y && w3.json.taken === true && w3.json.date === d, `the other-day line sent ${w3.body}`)
-        await page.waitFor(() => /Yesterday: done/.test([...document.querySelectorAll('.vl-page[data-active] .hm-tick-alt')][0]?.textContent ?? ''), { message: 'the other-day line did not show done' })
+        await page.waitFor(() => {
+          const a = [...document.querySelectorAll('.vl-page[data-active] .hm-tick-alt')][0]
+          return /yesterday: done/.test(a?.getAttribute('aria-label') ?? '') && a?.dataset.mark === 'done'
+        }, { message: 'the other-day mark did not show done' })
         await page.waitToast(/Supplements done for yesterday/)
         t.check(page.writes.length === 3, `${page.writes.length} writes, want 3`)
       },
     },
+    ...['phone', 'laptop'].map((device) => ({
+      name: `gap:tracker:marks:${device}`,
+      group: 'gaps',
+      device,
+      timeout: 60_000,
+      async run(t) {
+        // yesterday: Supplements done (the fixture's default), Exercise missed, SF unread (its reads fail)
+        const st = { tracker: trackerState(), skips: [] }
+        const page = await t.page()
+        const d = today()
+        const y = shiftKey(d, -1)
+        st.tracker.taken.exercise[y] = ''
+        trackerBackend(page, st)
+        page.mock('/api/sf/day', () => ({ status: 500, body: { error: 'e2e: SF does not answer' } }))
+        await page.goto('/m/dashboard')
+        await page.waitFor(`!${tile('Supplements')}?.disabled && !${tile('Exercise')}?.disabled`, { timeout: 15_000, message: 'the tracker never read today' })
+        await sleep(2500)
+        const snap = () => page.eval(() => {
+          const root = document.querySelector('.vl-page[data-active] .hm-tracker')
+          return {
+            names: [...root.querySelectorAll('.hm-tick-name')].map((e) => {
+              const cs = getComputedStyle(e)
+              return { text: e.textContent.replace(/­/g, ''), whole: e.scrollWidth <= e.clientWidth && e.scrollHeight <= e.clientHeight, ellipsis: cs.textOverflow === 'ellipsis' }
+            }),
+            alts: [...root.querySelectorAll('.hm-tick-alt')].map((a) => {
+              // client rects: the build-in has ended (2.5 s above)
+              const m = a.querySelector('.hm-tick-mark')
+              const ar = a.getBoundingClientRect()
+              const mr = m?.getBoundingClientRect()
+              return {
+                mark: a.dataset.mark, label: a.getAttribute('aria-label'), title: a.getAttribute('title'), text: a.textContent.trim(),
+                inside: !!mr && mr.width >= 9 && mr.left >= ar.left - 0.5 && mr.top >= ar.top - 0.5 && mr.right <= ar.right + 0.5 && mr.bottom <= ar.bottom + 0.5,
+                glyph: !!m?.querySelector('svg'),
+              }
+            }),
+          }
+        })
+        const s = await snap()
+        t.check(s.names.map((n) => n.text).join(',') === 'Supplements,Exercise,SF', `the names read ${s.names.map((n) => n.text).join(',')}`)
+        for (const n of s.names) t.check(n.whole && !n.ellipsis, `on the ${device} "${n.text}" is cut (${n.ellipsis ? 'ellipsis' : 'overflows its box'})`)
+        const want = [
+          { mark: 'done', label: 'Supplements, yesterday: done', title: 'Yesterday: done', glyph: true },
+          { mark: 'missed', label: 'Exercise, yesterday: missed', title: 'Yesterday: missed', glyph: true },
+          { mark: 'none', label: 'SF, yesterday: no data', title: 'Yesterday: no data', glyph: true },
+        ]
+        want.forEach((w, i) => {
+          const a = s.alts[i]
+          t.check(a && a.mark === w.mark && a.label === w.label && a.title === w.title && a.glyph === w.glyph,
+            `mark ${i + 1} is ${JSON.stringify(a)}, want ${JSON.stringify(w)}`)
+          t.check(a && !a.text, `mark ${i + 1} still shows words: "${a?.text}"`)
+          t.check(a?.inside, `on the ${device} mark ${i + 1} does not fit inside its line`)
+        })
+        await t.shot(page, 'marks')
+        // a tap on the missed mark ticks yesterday and lights it
+        await page.tap({ sel: '.vl-page[data-active] .hm-tick-alt', index: 1 })
+        const w1 = await waitW(page, 1)
+        t.check(w1.path === '/api/exercise/log' && w1.json.target === y && w1.json.taken === true, `the missed mark sent ${w1.path} ${w1.body}`)
+        await page.waitFor(() => [...document.querySelectorAll('.vl-page[data-active] .hm-tick-alt')][1]?.dataset.mark === 'done', { message: 'the missed mark did not turn done' })
+        t.check(page.writes.length === 1, `${page.writes.length} writes, want 1`)
+      },
+    })),
     {
       name: 'gap:tracker:hold-skip',
       group: 'gaps',
