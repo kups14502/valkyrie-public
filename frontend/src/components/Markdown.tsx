@@ -1,7 +1,10 @@
-import { memo, type ReactNode } from 'react'
+import { memo, useMemo, type ReactNode } from 'react'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import { Link } from 'react-router-dom'
 import remarkGfm from 'remark-gfm'
+import { safeHref } from '../lib/safeHref'
+import { markdownToPlain } from '../lib/mdPlain'
+import { CopyButton, TapCode } from './CopyButton'
 
 // Markdown renderer for project notes and pinned docs. Components are themed to
 // the terminal palette (var(--color-*)) and tuned to be compact, so a note reads
@@ -16,27 +19,10 @@ import remarkGfm from 'remark-gfm'
 // as http, https, mailto or a same-origin path, and images become links, so a
 // note cannot make the browser fetch anything on its own.
 
-const SAME_ORIGIN_PATH = /^\/[A-Za-z0-9/_.?=&%#-]*$/
-
-// Exported because the links and files tabs gate their own anchors on the same
+// Re-exported because the links and files tabs gate their own anchors on the same
 // rule the renderer uses, so a URL blocked in a note is blocked everywhere.
 // eslint-disable-next-line react-refresh/only-export-components
-export function safeHref(url: string): string | null {
-  const u = url.trim()
-  if (u.startsWith('/')) {
-    // '//host/x' matches the path pattern but is protocol-relative: the
-    // browser resolves it to another origin.
-    return !u.startsWith('//') && SAME_ORIGIN_PATH.test(u) ? u : null
-  }
-  try {
-    const parsed = new URL(u)
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:' || parsed.protocol === 'mailto:'
-      ? parsed.href
-      : null
-  } catch {
-    return null
-  }
-}
+export { safeHref }
 
 const LINK = 'text-[var(--color-accent)] underline underline-offset-2 break-words hover:opacity-80'
 
@@ -89,10 +75,54 @@ const components: Components = {
 const PLUGINS = [remarkGfm]
 const urlTransform = (u: string) => safeHref(u) ?? ''
 
-function MarkdownImpl({ children, className }: { children: string; className?: string }) {
+type HastNode = { type?: string; value?: unknown; children?: HastNode[]; position?: { start?: { offset?: number }; end?: { offset?: number } } }
+const hastText = (n: HastNode | undefined): string =>
+  !n ? '' : typeof n.value === 'string' ? n.value : Array.isArray(n.children) ? n.children.map(hastText).join('') : ''
+
+const INLINE_CODE = 'rounded border border-[var(--color-border)] bg-[rgba(255,255,255,0.04)] px-1 py-0.5 font-mono text-[12px] text-[var(--color-accent)]'
+
+/**
+ * The copy mode (Raven's lines): a code block and a quote each get a copy button in their top-right corner,
+ * and inline code copies itself on a tap. A code block copies its code exactly; a quote (how Raven shows a
+ * mail's body) copies its text with no "> ", paragraphs one blank line apart, made from the quote's own
+ * Markdown source.
+ */
+function copyComponents(source: string): Components {
+  return {
+    ...components,
+    code: ({ className, children }) => {
+      const isBlock = /language-/.test(className ?? '') || String(children).includes('\n')
+      if (isBlock) return <code className={`${className ?? ''} block font-mono text-[12px] leading-relaxed`}>{children}</code>
+      return <TapCode className={INLINE_CODE}>{children}</TapCode>
+    },
+    pre: ({ node, children }) => (
+      <div className="md-block my-2 first:mt-0 last:mb-0">
+        <pre className="overflow-x-auto rounded border border-[var(--color-border)] bg-[rgba(0,0,0,0.35)] p-3">{children}</pre>
+        <CopyButton label="Copy code" text={() => hastText(node as HastNode | undefined).replace(/\n$/, '')} />
+      </div>
+    ),
+    blockquote: ({ node, children }) => {
+      const pos = (node as HastNode | undefined)?.position
+      const from = pos?.start?.offset
+      const to = pos?.end?.offset
+      return (
+        <div className="md-block my-2 first:mt-0 last:mb-0">
+          <blockquote className="border-l-2 border-[var(--color-border-strong)] pl-3 text-[var(--color-text-dim)]">{children}</blockquote>
+          <CopyButton
+            label="Copy quote"
+            text={() => (from !== undefined && to !== undefined ? markdownToPlain(source.slice(from, to)) : hastText(node as HastNode | undefined).trim())}
+          />
+        </div>
+      )
+    },
+  }
+}
+
+function MarkdownImpl({ children, className, copy = false }: { children: string; className?: string; copy?: boolean }) {
+  const comps = useMemo(() => (copy ? copyComponents(children) : components), [copy, children])
   return (
     <div className={`text-sm text-[var(--color-text)]${className ? ` ${className}` : ''}`}>
-      <ReactMarkdown remarkPlugins={PLUGINS} components={components} skipHtml urlTransform={urlTransform}>
+      <ReactMarkdown remarkPlugins={PLUGINS} components={comps} skipHtml urlTransform={urlTransform}>
         {children}
       </ReactMarkdown>
     </div>

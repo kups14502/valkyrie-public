@@ -65,6 +65,12 @@ export type FeatureAgentDef = {
   brief: () => string
   /** a live block for each run's prompt: what its area looks like now */
   status?: () => string | Promise<string>
+  /**
+   * What each run loads from Brendon's vault at start, the way Raven loads its own (lib/raven/vaultMemory.ts): system
+   * goes after the brief (his writing rules, its rules note), prompt before what woke it (its notes, recent decisions).
+   * text: the words that woke the run. Must not throw and must not wait long: a run never waits on thor.
+   */
+  vault?: (text: string) => Promise<{ system: string; prompt: string }>
   /** the MCP tools it acts with, besides the shared ones (post, read_channel, dm, notebook_set) */
   tools?: (server: McpServer, ctx: FeatureAgentToolCtx) => void
   /**

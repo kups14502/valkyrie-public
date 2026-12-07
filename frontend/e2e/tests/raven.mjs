@@ -53,6 +53,9 @@
 //              opens the thread at a message, a link in a new tab, or a work area's tickets; the check posts done and the
 //              row leaves; Done shows the last 7 days and puts one back; the tab's outlined count (phone, ipad, desktop,
 //              and a bright and a deep scheme)
+//   copy       a copy button on every line of Raven's side, none on his: the line as plain text, a code block and a
+//              quote each from its own corner button, inline code on a tap; Copied then back; hidden until hover or
+//              focus with a mouse, always there on touch; the textarea fallback on the phone (phone, ipad, desktop)
 //   down       /api/raven not answering: one plain line, no crash
 
 import { sleep } from '../lib/cdp.mjs'
@@ -2364,6 +2367,184 @@ export function ravenTests() {
       await fits(t, page, `${ROUTE} down @phone`)
     },
   })
+
+
+  // copy: a copy button on every line of Raven's side (none on his own), in the line's head or, on a line with no
+  // head, under it; hidden until hover or focus with a mouse, always there on a touch screen. It copies the line as
+  // plain text (no **, no backticks, no "> ", a link as its words and address); a code block and a quote each have
+  // their own button in their top-right corner (the code exactly, the quote's paragraphs with no "> "); inline code
+  // copies itself on a tap with "Copied" over it, but not when the tap ends a selection made by hand. Each button shows
+  // a check and "Copied", gone again after about 1.5 s. The phone has no navigator.clipboard (plain http on the
+  // tailnet, the iOS home-screen app), so its copies go through the hidden-textarea fallback; the desktop's through
+  // navigator.clipboard. The proposal cards, the links and the width of the thread stay as they were.
+  for (const device of ['phone', 'ipad', 'desktop']) {
+    const touch = device !== 'desktop'
+    tests.push({
+      name: `raven:copy:${device}`,
+      group: 'raven',
+      device,
+      timeout: 300_000,
+      async run(t) {
+        // what reaches the clipboard, by either route, in order
+        const recorder = `(() => {
+          window.__copies = []
+          const rec = (s) => { window.__copies.push(String(s)) }
+          if (${touch}) {
+            try { Object.defineProperty(Navigator.prototype, 'clipboard', { configurable: true, get: () => undefined }) } catch (e) {}
+            const exec = Document.prototype.execCommand
+            Document.prototype.execCommand = function (cmd, ...rest) {
+              if (cmd !== 'copy') return exec.call(this, cmd, ...rest)
+              const el = document.activeElement
+              rec(el && el.tagName === 'TEXTAREA' ? el.value.slice(el.selectionStart, el.selectionEnd) : String(document.getSelection()))
+              return true
+            }
+          } else {
+            const fake = { writeText: async (s) => { rec(s) }, readText: async () => '' }
+            Object.defineProperty(Navigator.prototype, 'clipboard', { configurable: true, get: () => fake })
+          }
+        })()`
+        const page = await t.page({ scripts: [recorder] })
+        const st = ravenBackend(page)
+        const now = Date.now()
+        const RICH = 'Your sign-in code is `483-201`. Details in **the ticket**: [T20261207.0001](https://example.com/t/9).\n\n'
+          + 'Run this on the box:\n\n```powershell\nGet-Service Spooler | Restart-Service\n  Write-Host "done"\n```\n\n'
+          + 'The reply to Pat:\n\n> Hi Pat,\n>\n> The printer is back **online**.\n> It needed a new tray.\n>\n> Thanks,\n> Sam'
+        const RICH_PLAIN = 'Your sign-in code is 483-201. Details in the ticket: T20261207.0001 (https://example.com/t/9).\n\n'
+          + 'Run this on the box:\n\nGet-Service Spooler | Restart-Service\n  Write-Host "done"\n\n'
+          + 'The reply to Pat:\n\nHi Pat,\n\nThe printer is back online.\nIt needed a new tray.\n\nThanks,\nSam'
+        st.messages.push(
+          { id: 150, author: 'raven', text: RICH, createdAt: iso(now - 3 * MIN), refs: [], meta: { tier: 'opus', model: 'claude-opus-5-5', effort: 'high' }, proposal: null },
+          // the next line from Raven a minute later: a head and a button of its own (only his lines run together)
+          { id: 151, author: 'raven', text: 'Also: the device id is `DEV-9F2A`.', createdAt: iso(now - 2 * MIN), refs: [], meta: { tier: 'sonnet', model: 'claude-sonnet-5-5', effort: 'low' }, proposal: null },
+        )
+        await page.goto(ROUTE)
+        await threadUp(page)
+        await until(page, () => document.querySelectorAll('.rv .rv-msg').length === 11 && !!document.querySelector('.rv-msg .md-block pre'), 'the eleven lines did not show')
+        const copies = () => page.eval(() => window.__copies.slice())
+        const rich = '.rv-msg:has(.md-block pre)'
+        const snap = () => page.eval((richSel) => {
+          const qa = (s, r = document) => [...r.querySelectorAll(s)]
+          const box = (el) => { const r = el.getBoundingClientRect(); return { l: r.left, t: r.top, r: r.right, b: r.bottom, w: r.width, h: r.height } }
+          const row = document.querySelector(richSel)
+          const btn = row?.querySelector('.rv-msg-head .rv-copy')
+          const time = row?.querySelector('.rv-msg-head time')
+          return {
+            mine: qa('.rv-msg[data-kind="me"] .cp-btn, .rv-msg[data-kind="me"] .cp-code').length,
+            others: qa('.rv-msg:not([data-kind="me"])').map((m) => !!m.querySelector('.rv-copy')),
+            btn: btn ? { ...box(btn), op: Number(getComputedStyle(btn).opacity), label: btn.getAttribute('aria-label') } : null,
+            time: time ? box(time) : null,
+            head: row ? box(row.querySelector('.rv-msg-head')) : null,
+            row: row ? box(row) : null,
+            blocks: qa('.md-block', row ?? document).map((b) => { const c = b.querySelector(':scope > .cp-btn'); return { tag: b.firstElementChild?.tagName, btn: c ? box(c) : null, box: box(b), op: c ? Number(getComputedStyle(c).opacity) : 0 } }),
+            code: qa('.cp-code', row ?? document).map((c) => c.textContent),
+            link: row?.querySelector('.rv-md a[href="https://example.com/t/9"]')?.getAttribute('target') ?? null,
+            props: qa('.rv-prop').length,
+          }
+        }, rich)
+        const s = await snap()
+        t.check(s.mine === 0, `his own lines have ${s.mine} copy buttons`)
+        t.check(s.others.length === 9 && s.others.every(Boolean), `a line on Raven's side has no copy button: ${JSON.stringify(s.others)}`)
+        t.check(!!s.btn && s.btn.w >= 24 && s.btn.h >= 24 && s.btn.w <= 40, `the line's button is not a small target: ${JSON.stringify(s.btn)}`)
+        t.check(!!s.btn && !!s.head && s.btn.r <= s.row.r + 6 && s.btn.l > s.head.l + s.head.w / 2, `the line's button is not at the right end of its head: ${JSON.stringify({ btn: s.btn, head: s.head })}`)
+        t.check(!!s.btn && !!s.time && (s.btn.l >= s.time.r || s.btn.t >= s.time.b), `the line's button is over its time: ${JSON.stringify({ btn: s.btn, time: s.time })}`)
+        t.check(!!s.head && s.head.h <= 24, `the button made the head taller: ${s.head?.h}px`)
+        t.check(JSON.stringify(s.blocks.map((b) => b.tag)) === '["PRE","BLOCKQUOTE"]' && s.blocks.every((b) => b.btn && b.btn.r <= b.box.r + 0.5 && b.btn.t >= b.box.t - 0.5 && b.btn.t - b.box.t < 12 && b.box.r - b.btn.r < 12),
+          `the code block and the quote do not each have a button in their top-right corner: ${JSON.stringify(s.blocks)}`)
+        t.check(JSON.stringify(s.code) === '["483-201"]', `the inline code that copies itself: ${JSON.stringify(s.code)}`)
+        t.check(s.link === '_blank', `the link in the line is not a link that opens: ${s.link}`)
+        t.check(s.props === 2, `${s.props} proposal cards, want 2`)
+        if (touch) {
+          t.check(s.btn?.op >= 0.4 && s.blocks.every((b) => b.op >= 0.4), `on a touch screen a button is hidden: line ${s.btn?.op}, blocks ${s.blocks.map((b) => b.op)}`)
+        } else {
+          // away from the line: hidden; over it: the line's button; over the code: the code's button too
+          await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 2, y: 2 })
+          await sleep(300)
+          const away = await snap()
+          t.check(away.btn?.op === 0 && away.blocks.every((b) => b.op === 0), `with the mouse away the buttons show: line ${away.btn?.op}, blocks ${away.blocks.map((b) => b.op)}`)
+          const at = await page.locate({ sel: `${rich} .md-block pre` })
+          await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: at.x, y: at.y })
+          await sleep(300)
+          const over = await snap()
+          t.check(over.btn?.op === 1 && over.blocks[0].op === 1 && over.blocks[1].op === 0, `hovering the code block: line ${over.btn?.op}, blocks ${over.blocks.map((b) => b.op)}`)
+          // keyboard focus shows it too
+          await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 2, y: 2 })
+          await page.eval((sel) => document.querySelector(`${sel} .rv-msg-head .rv-copy`)?.focus({ focusVisible: true }), rich)
+          await sleep(300)
+          const focused = await page.eval((sel) => Number(getComputedStyle(document.querySelector(`${sel} .rv-msg-head .rv-copy`)).opacity), rich)
+          t.check(focused === 1, `a focused button is hidden (opacity ${focused})`)
+          await page.eval(() => document.activeElement?.blur())
+        }
+
+        // the whole line, as plain text; the check and "Copied", then back after about 1.5 s
+        const before = (await copies()).length
+        await page.tap({ sel: `${rich} .rv-msg-head .rv-copy` }, { wait: 20_000 })
+        await until(page, (n) => window.__copies.length > n, 'the line\'s button copied nothing', [before], 10_000)
+        const c1 = (await copies()).pop()
+        t.check(c1 === RICH_PLAIN, `the line copied as ${JSON.stringify(c1)}`)
+        const done = await page.eval((sel) => { const b = document.querySelector(`${sel} .rv-msg-head .rv-copy`); return { state: b?.dataset.state, text: b?.textContent, label: b?.getAttribute('aria-label'), check: !!b?.querySelector('svg.lucide-check') } }, rich)
+        t.check(done.state === 'ok' && done.text === 'Copied' && done.label === 'Copied' && done.check, `after the tap the button reads ${JSON.stringify(done)}`)
+        await t.shot(page, 'copied')
+        await until(page, (sel) => document.querySelector(`${sel} .rv-msg-head .rv-copy`)?.dataset.state === 'idle', 'the button did not go back from Copied', [rich], 4000)
+
+        // the code block: its code exactly
+        await page.tap({ sel: `${rich} .md-block:has(pre) > .cp-btn` }, { wait: 20_000 })
+        await until(page, (n) => window.__copies.length > n + 1, 'the code block\'s button copied nothing', [before], 10_000)
+        const c2 = (await copies()).pop()
+        t.check(c2 === 'Get-Service Spooler | Restart-Service\n  Write-Host "done"', `the code block copied as ${JSON.stringify(c2)}`)
+
+        // the quote: the mail's body, no "> ", paragraphs one blank line apart
+        await page.tap({ sel: `${rich} .md-block:has(blockquote) > .cp-btn` }, { wait: 20_000 })
+        await until(page, (n) => window.__copies.length > n + 2, 'the quote\'s button copied nothing', [before], 10_000)
+        const c3 = (await copies()).pop()
+        t.check(c3 === 'Hi Pat,\n\nThe printer is back online.\nIt needed a new tray.\n\nThanks,\nSam', `the quote copied as ${JSON.stringify(c3)}`)
+
+        // inline code copies itself, with "Copied" over it
+        await page.tap({ sel: `${rich} .cp-code` }, { wait: 20_000 })
+        await until(page, (n) => window.__copies.length > n + 3, 'the inline code copied nothing', [before], 10_000)
+        const c4 = (await copies()).pop()
+        const hint = await page.eval((sel) => { const c = document.querySelector(`${sel} .cp-code`); return { state: c?.dataset.state, after: c ? getComputedStyle(c, '::after').content : '' } }, rich)
+        t.check(c4 === '483-201' && hint.state === 'ok' && hint.after === '"Copied"', `the inline code copied ${JSON.stringify(c4)}, hint ${JSON.stringify(hint)}`)
+
+        // the next line copies its own text, its inline code too
+        const last = '.rv-msg[data-kind="raven"]:has(.cp-code):not(:has(.md-block))'
+        await page.tap({ sel: `${last} .rv-msg-head .rv-copy` }, { wait: 20_000 })
+        await until(page, (n) => window.__copies.length > n + 4, 'the next line\'s button copied nothing', [before], 10_000)
+        const c5 = (await copies()).pop()
+        t.check(c5 === 'Also: the device id is DEV-9F2A.', `the next line copied as ${JSON.stringify(c5)}`)
+        await page.tap({ sel: `${last} .cp-code` }, { wait: 20_000 })
+        await until(page, (n) => window.__copies.length > n + 5, 'the device id copied nothing', [before], 10_000)
+        const c6 = (await copies()).pop()
+        t.check(c6 === 'DEV-9F2A', `the device id copied as ${JSON.stringify(c6)}`)
+
+        if (!touch) {
+          // a selection made by hand across the inline code is not a copy
+          const n0 = (await copies()).length
+          const r = await page.eval((sel) => { const c = document.querySelector(`${sel} .cp-code`); const b = c.getBoundingClientRect(); return { x1: b.left + 2, x2: b.right - 2, y: b.top + b.height / 2 } }, rich)
+          await page.swipe(r.x1, r.y, r.x2, r.y, { steps: 8, ms: 200 })
+          await sleep(300)
+          const picked = await page.eval(() => String(window.getSelection()))
+          const n1 = (await copies()).length
+          t.check(picked.length > 0 && n1 === n0, `a drag over the inline code: selected ${JSON.stringify(picked)}, copies ${n0} -> ${n1}`)
+          // a click on the line's button leaves the composer's caret where it was
+          await page.eval(() => { window.getSelection()?.removeAllRanges(); document.querySelector('.rv-compose textarea')?.focus() })
+          await page.tap({ sel: `${rich} .rv-msg-head .rv-copy` }, { wait: 20_000 })
+          await sleep(200)
+          const kept = await page.eval(() => document.activeElement?.matches('.rv-compose textarea') ?? false)
+          t.check(kept, 'the copy button took the focus from the composer')
+          // the screenshot with the mouse on the code block: the line's button and the block's both show
+          await until(page, () => !document.querySelector('.rv [data-state="ok"]'), 'a Copied did not go away', [], 4000)
+          const at = await page.locate({ sel: `${rich} .md-block pre` })
+          await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: at.x, y: at.y })
+          await sleep(300)
+        }
+        await until(page, () => !document.querySelector('.rv [data-state="ok"]'), 'a Copied did not go away', [], 4000)
+        if (touch) await page.eval((sel) => document.querySelector(sel)?.scrollIntoView({ block: 'center', behavior: 'instant' }), rich)
+        await sleep(200)
+        await fits(t, page, `${ROUTE} copy @${device}`)
+        await t.shot(page, 'buttons')
+      },
+    })
+  }
 
   return tests
 }

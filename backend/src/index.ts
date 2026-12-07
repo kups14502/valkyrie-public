@@ -50,6 +50,7 @@ import { startBrief } from './lib/brief.js'
 import { startAgents } from './lib/agents.js'
 import { startRaven } from './lib/raven/run.js'
 import { setNeedFeeds } from './lib/raven/needs.js'
+import { setVaultScopes } from './lib/raven/vaultMemory.js'
 import { startWorkFeeds } from './lib/workFeeds.js'
 import { resumeCaptures } from './lib/capture.js'
 import { addTrackedRepos } from './lib/trackedRepos.js'
@@ -252,6 +253,8 @@ server.listen(PORT, BIND, () => {
   for (const f of FEATURES) f.start?.()
   // the rows each feature puts on Needs you (the Raven tab), read live whenever the list is read, Raven on or off
   setNeedFeeds(FEATURES.flatMap((f) => (f.raven?.needs ? [{ id: f.id, needs: f.raven.needs }] : [])))
+  // a feature with its own area in his vault: Raven's write-back and vault_rule send what is about it there
+  setVaultScopes(FEATURES.flatMap((f) => f.raven?.vaultScopes ?? []))
   // Raven, Brendon's assistant in the Raven tab, with what each feature gives it; RAVEN_OFF=1 keeps it idle
   if (process.env.RAVEN_OFF !== '1') {
     startRaven(FEATURES.flatMap((f) => (f.raven ? [{ id: f.id, tools: f.raven.tools, status: f.raven.status, watch: f.raven.watch }] : [])))

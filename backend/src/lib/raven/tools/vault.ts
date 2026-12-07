@@ -5,7 +5,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { z } from 'zod'
 import { nyToday } from '../../tasksStore.js'
 import type { RavenToolCtx } from '../types.js'
-import { addVaultRule } from '../vaultMemory.js'
+import { addVaultRule, vaultScopes } from '../vaultMemory.js'
 import { filesUrl, thorGet } from './thorfiles.js'
 import { clip, et, needBrendon, RavenToolError, toolRun } from './util.js'
 
@@ -271,7 +271,8 @@ export function registerVaultTools(server: McpServer, ctx: RavenToolCtx): void {
     description: 'Record one correction or standing rule Brendon gave you in your rules note (35-Raven/Raven Rules in his vault) now, so you and his '
       + 'Claude terminals follow it from the next run on. Use it when he tells you to remember a rule, or corrects you ("don\'t do X", "always Y"). '
       + 'rule: one imperative line, with no client details it does not need. scope: all (how anyone works or writes for him, no client named), '
-      + 'personal, server, a work area key (that area only), or raven (only your own tools and thread). A rule that names a client is moved to '
+      + `personal, server, a work area key (that area only), ${vaultScopes().map((s) => `${s.key} (${s.means}: it goes to that area's own rules note)`).join(', ')}${vaultScopes().length ? ', ' : ''}`
+      + 'or raven (only your own tools and thread). A rule that names a client is moved to '
       + "that client's area. Fails, with nothing queued, when thor does not answer. Only when Brendon's message asks.",
     inputSchema: { rule: z.string().min(4).max(400), scope: z.string().max(24).optional() },
   }, (a) => toolRun(async () => {
@@ -280,7 +281,8 @@ export function registerVaultTools(server: McpServer, ctx: RavenToolCtx): void {
     if (!r.ok) throw new RavenToolError(`${r.why}, so the rule was not recorded. Nothing is queued: tell him, or try again later.`)
     ctx.acted()
     if (!r.added.length) return { recorded: false, note: 'that rule is in the note already' }
-    return { recorded: r.added.map((x) => `[${x.scope}] ${x.text}`), note: 'in 35-Raven/Raven Rules now; every run reads it from the next one on' }
+    const away = r.added.some((x) => vaultScopes().some((s) => s.key === x.scope))
+    return { recorded: r.added.map((x) => `[${x.scope}] ${x.text}`), note: away ? "in that area's own rules note now; its runs read it from the next one on" : 'in 35-Raven/Raven Rules now; every run reads it from the next one on' }
   }))
 
   server.registerTool('vault_note', {

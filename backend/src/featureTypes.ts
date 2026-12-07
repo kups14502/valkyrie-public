@@ -32,6 +32,12 @@ export type BackendFeature = {
     needs?: () => RavenNeedSource[]
     /** what Raven's day check (lib/raven/schedule.ts, 9 AM, 1 PM, 6 PM ET) looks at here: its name for the check, and plain orders for the run */
     watch?: { label?: string; check: string }
+    /**
+     * scopes of the feature's own area in his vault (lib/raven/vaultMemory.ts setVaultScopes): a correction or decision
+     * Raven's write-back or vault_rule gives one of these goes to that area's rules note and decisions, not Raven's.
+     * means: when the scope fits, in the words the write-back's model reads ("about ..., its ... or its agents")
+     */
+    vaultScopes?: { key: string; means: string }[]
   }
   /** work agents the feature adds (lib/featureAgents.ts): brief, tools and approvable actions; Raven can ask them */
   agents?: FeatureAgentDef[]

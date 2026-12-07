@@ -1,0 +1,78 @@
+/* Copy buttons (components/CopyButton.tsx) on Raven's lines and the blocks inside them. Mode variables from
+   v2.css, with fallbacks for a page without them. A mouse screen shows a button on hover of what it copies and
+   on keyboard focus; a touch screen (no hover) always shows it, small and dim. */
+
+.cp-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 26px;
+  height: 26px;
+  padding: 0 5px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--dim, #8a8a8a);
+  font: inherit;
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: opacity .15s, color .15s, background-color .15s;
+}
+.cp-btn[data-state='ok'] { color: var(--fg, #7fdc9a); opacity: 1; }
+.cp-btn[data-state='fail'] { color: var(--hot, #f66); opacity: 1; }
+.cp-btn:focus-visible { outline: 1px solid var(--fg, currentColor); outline-offset: 1px; opacity: 1; }
+.cp-word { font-size: 11px; letter-spacing: .02em; }
+
+@media (hover: hover) and (pointer: fine) {
+  .cp-btn:hover { color: var(--text, #ddd); background: color-mix(in srgb, var(--fg, #fff) 12%, transparent); }
+}
+@media (hover: none), (pointer: coarse) {
+  .cp-btn[data-state='idle'] { opacity: .6; }
+}
+
+/* a code block or a quote: its button in the top-right corner, over a little of the block's own fill */
+.md-block { position: relative; }
+.md-block > .cp-btn {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  background: color-mix(in srgb, #000 55%, transparent);
+}
+.md-block > blockquote { padding-right: 30px; }
+.md-block > pre { padding-right: 36px; }
+@media (hover: hover) and (pointer: fine) {
+  .md-block > .cp-btn[data-state='idle']:not(:focus-visible) { opacity: 0; }
+  .md-block:is(:hover, :focus-within) > .cp-btn[data-state] { opacity: 1; }
+}
+
+/* inline code copies itself: a pointer, a faint lift on hover, "Copied" over it for a moment */
+.cp-code { position: relative; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+@media (hover: hover) and (pointer: fine) {
+  .cp-code:hover { background: color-mix(in srgb, var(--fg, #fff) 12%, transparent); }
+}
+.cp-code[data-state='ok']::after,
+.cp-code[data-state='fail']::after {
+  content: 'Copied';
+  position: absolute;
+  bottom: calc(100% + 4px);
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 3px 7px;
+  border-radius: 6px;
+  background: var(--fg, #7fdc9a);
+  color: var(--plate-ink, #000);
+  font-family: var(--v2-font-sans, system-ui, sans-serif);
+  font-size: 11px;
+  font-weight: 600;
+  font-style: normal;
+  line-height: 14px;
+  letter-spacing: normal;
+  text-transform: none;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 2;
+}
+.cp-code[data-state='fail']::after { content: 'Could not copy'; background: var(--hot, #f66); }

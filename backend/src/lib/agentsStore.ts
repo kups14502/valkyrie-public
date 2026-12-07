@@ -574,6 +574,28 @@ export function unreadCounts(): Map<string, { unread: number; notify: number }> 
   return new Map(rows.map((r) => [r.c, { unread: r.n, notify: r.k ?? 0 }]))
 }
 
+/** A window over messages: an id to start after and/or a time span (createdAt from <= t < to). */
+export type Window = { afterId?: number; fromIso?: string; toIso?: string; limit?: number }
+
+function windowSql(w: Window, idCol: string, timeCol: string): { sql: string; args: unknown[] } {
+  const parts: string[] = []
+  const args: unknown[] = []
+  if (w.afterId !== undefined) { parts.push(`${idCol} > ?`); args.push(w.afterId) }
+  if (w.fromIso) { parts.push(`${timeCol} >= ?`); args.push(w.fromIso) }
+  if (w.toIso) { parts.push(`${timeCol} < ?`); args.push(w.toIso) }
+  return { sql: parts.map((p) => ` AND ${p}`).join(''), args }
+}
+
+const list = (xs: string[]) => (xs.length ? xs.map(() => '?').join(', ') : 'NULL')
+
+/** Messages these authors wrote anywhere, or anyone wrote in these channels, oldest first: one agent group's whole trail. */
+export function messagesOf(o: { authors: string[]; channels?: string[] } & Window): Message[] {
+  const w = windowSql(o, 'id', 'createdAt')
+  const ch = o.channels ?? []
+  return (db.prepare(`SELECT * FROM messages WHERE (author IN (${list(o.authors)}) OR channelId IN (${list(ch)}))${w.sql} ORDER BY id LIMIT ?`)
+    .all(...o.authors, ...ch, ...w.args, Math.min(o.limit ?? 500, 2000)) as MessageRow[]).map(toMessage)
+}
+
 export function pruneMessages(days = 180): void {
   db.prepare('DELETE FROM messages WHERE createdAt < ?').run(new Date(Date.now() - days * 86_400_000).toISOString())
 }
@@ -610,6 +632,20 @@ export function agentsWithOpenEvents(): string[] {
   return (db.prepare('SELECT DISTINCT agentId FROM events WHERE runId IS NULL').all() as { agentId: string }[]).map((r) => r.agentId)
 }
 
+/** Every event of these agents (taken or open), oldest first: what woke them. */
+export function eventsOf(o: { agentIds: string[] } & Window): AgentEvent[] {
+  const w = windowSql(o, 'id', 'createdAt')
+  return (db.prepare(`SELECT * FROM events WHERE agentId IN (${list(o.agentIds)})${w.sql} ORDER BY id LIMIT ?`).all(...o.agentIds, ...w.args, Math.min(o.limit ?? 500, 2000)) as (Omit<AgentEvent, 'payload'> & { payload: string })[])
+    .map((e) => ({ ...e, payload: parse<Record<string, unknown>>(e.payload, {}) }))
+}
+
+/** The newest message and event ids made before an instant (0 for none): where a trail read from that instant starts. */
+export function idsBefore(iso: string): { message: number; event: number } {
+  const m = db.prepare('SELECT MAX(id) AS n FROM messages WHERE createdAt < ?').get(iso) as { n: number | null }
+  const e = db.prepare('SELECT MAX(id) AS n FROM events WHERE createdAt < ?').get(iso) as { n: number | null }
+  return { message: m.n ?? 0, event: e.n ?? 0 }
+}
+
 export function pruneEvents(days = 30): void {
   db.prepare('DELETE FROM events WHERE runId IS NOT NULL AND createdAt < ?').run(new Date(Date.now() - days * 86_400_000).toISOString())
 }
@@ -633,6 +669,14 @@ export function endRun(id: string, r: { status: 'done' | 'failed'; summary?: str
 
 export function listRuns(agentId: string, limit = 20): Run[] {
   return db.prepare('SELECT * FROM runs WHERE agentId = ? ORDER BY startedAt DESC LIMIT ?').all(agentId, limit) as Run[]
+}
+
+/** Finished runs of these agents, oldest first by their end: endedAfter (exclusive) and/or a span of endedAt. */
+export function runsOf(o: { agentIds: string[]; endedAfter?: string; fromIso?: string; toIso?: string; limit?: number }): Run[] {
+  const w = windowSql({ fromIso: o.fromIso, toIso: o.toIso }, 'id', 'endedAt')
+  const after = o.endedAfter ? ' AND endedAt > ?' : ''
+  return db.prepare(`SELECT * FROM runs WHERE agentId IN (${list(o.agentIds)}) AND endedAt IS NOT NULL${after}${w.sql} ORDER BY endedAt LIMIT ?`)
+    .all(...o.agentIds, ...(o.endedAfter ? [o.endedAfter] : []), ...w.args, Math.min(o.limit ?? 500, 2000)) as Run[]
 }
 
 /** Runs an agent started since an instant: the hourly and daily caps count these. */

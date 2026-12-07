@@ -559,3 +559,12 @@ html[data-motion='reduced'] .rv-dot { animation: none; }
 .rv-wait-more { padding: 6px 12px 2px; font-size: 11px; color: var(--dim); }
 html[data-motion='reduced'] .rv-wait-panel { animation: none; }
 @media (prefers-reduced-motion: reduce) { .rv-wait-panel { animation: none; } }
+
+/* the copy button on a line of Raven's side (components/CopyButton.tsx, copy.css): at the right end of the
+   line's head, its 26 px box taking no height from the head. Hidden until hover or focus on a mouse screen,
+   always there on a touch one. */
+.rv-msg-head .rv-copy { margin: -6px -4px -6px auto; align-self: center; }
+@media (hover: hover) and (pointer: fine) {
+  .rv-msg .rv-copy[data-state='idle']:not(:focus-visible) { opacity: 0; }
+  .rv-msg:is(:hover, :focus-within) .rv-copy[data-state] { opacity: 1; }
+}

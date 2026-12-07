@@ -21,6 +21,10 @@
 //            the Raven tab's Connected list (each feed's newest line, a
 //            cleared one left out, an agent's own feed under its row) and a
 //            live notice's line in the thread (cleared, or the count now).
+//   plain    e2e/md-plain-unit.mjs: src/lib/mdPlain.ts, Raven's Markdown as
+//            the plain text the copy buttons put on the clipboard (no marks,
+//            a link's address only where its words differ, a quote with no
+//            "> ", a code block exactly).
 //
 // The backend half of the lights (routes/lights.ts, the engine that holds each
 // bulb to its target) is backend/scripts/lightsEngine.test.mts, run on odin.
@@ -111,6 +115,20 @@ export function unitTests() {
         t.note(`raven-feeds-unit: ${pass} passed, ${fail} failed`)
         t.check(code === 0, `e2e/raven-feeds-unit.mjs exited ${code}`)
         t.check(fail === 0 && pass >= 9, `raven-feeds-unit: ${pass} passed, ${fail} failed`)
+        for (const line of out.split(/\r?\n/).filter((l) => /^\s*✖/.test(l)).slice(0, 8)) t.check(false, line.trim())
+      },
+    },
+    {
+      name: 'unit:md-plain',
+      group: 'unit',
+      timeout: 60_000,
+      async run(t) {
+        const { code, out } = await runNode(resolve(HERE, '..', 'md-plain-unit.mjs'), 50_000)
+        const pass = Number(/ℹ pass (\d+)/.exec(out)?.[1] ?? NaN)
+        const fail = Number(/ℹ fail (\d+)/.exec(out)?.[1] ?? NaN)
+        t.note(`md-plain-unit: ${pass} passed, ${fail} failed`)
+        t.check(code === 0, `e2e/md-plain-unit.mjs exited ${code}`)
+        t.check(fail === 0 && pass >= 9, `md-plain-unit: ${pass} passed, ${fail} failed`)
         for (const line of out.split(/\r?\n/).filter((l) => /^\s*✖/.test(l)).slice(0, 8)) t.check(false, line.trim())
       },
     },

@@ -11,6 +11,8 @@ import { openFind, useFindProvider } from '../kit/findApi'
 import { feedsFromThread, liveLine, splitFeeds } from '../kit/ravenFeeds'
 import { addMenu, copyWithToast } from '../kit/menuApi'
 import { Markdown } from '../../components/Markdown'
+import { CopyButton } from '../../components/CopyButton'
+import { markdownToPlain } from '../../lib/mdPlain'
 import { api, apiErrorText } from '../../lib/api'
 import { isTauri } from '../../lib/auth'
 import { TERM_NAME_RE, v2TermPath } from '../../lib/term'
@@ -786,6 +788,9 @@ function Row({ m, grouped, last, split, names, onQuote }: {
   const time = <time title={NY_DAY.format(Date.parse(m.createdAt))}>{etTime(m.createdAt)}</time>
   // his own lines: the bubble says who, the label is for screen readers, the time goes under the line
   const quiet = kind === 'me'
+  // every line on Raven's side copies as plain text, from a button at the right end of its head (only his own
+  // lines run together without a head)
+  const copy = kind !== 'me' && m.text.trim() ? <CopyButton className="rv-copy" label="Copy message" text={() => markdownToPlain(m.text)} /> : null
   // the context menu on a line: its text, a link to it, Quote, Select, Find; Open for a session's line
   const onContextMenu = (e: ReactMouseEvent<HTMLElement>) => {
     const sel = window.getSelection()
@@ -823,6 +828,7 @@ function Row({ m, grouped, last, split, names, onQuote }: {
             >Open</a>
           )}
           {!quiet && time}
+          {copy}
         </div>
       )}
       {kind === 'me' ? (
@@ -834,7 +840,7 @@ function Row({ m, grouped, last, split, names, onQuote }: {
         </>
       ) : (
         <>
-          {m.text && <Markdown className="rv-md">{m.text}</Markdown>}
+          {m.text && <Markdown className="rv-md" copy>{m.text}</Markdown>}
           {live && <p className="rv-live">{live}</p>}
           {files}
           {refs.length > 0 && <Refs refs={refs} />}

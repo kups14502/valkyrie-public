@@ -531,9 +531,23 @@ async function featureStatus(agent: Agent): Promise<string> {
   }
 }
 
+/** What a feature agent's run loads from his vault (FeatureAgentDef.vault); nothing when it has none or the load fails. */
+async function featureVault(agent: Agent, woke: string): Promise<{ system: string; prompt: string }> {
+  const d = agent.kind === 'feature' ? featureAgent(agent.id) : null
+  if (!d?.vault) return { system: '', prompt: '' }
+  try {
+    const v = await d.vault(woke)
+    return { system: String(v.system ?? '').trim(), prompt: String(v.prompt ?? '').trim() }
+  } catch (e) {
+    return { system: '', prompt: `(its vault notes did not load: ${clip((e as Error).message, 160)})` }
+  }
+}
+
 async function buildPrompt(agent: Agent, events: AgentEvent[]): Promise<{ system: string; prompt: string }> {
   const project = agent.projectId ? getProject(agent.projectId) : null
-  const system = briefFor(agent, project)
+  const woke = events.map(renderEvent).join('\n')
+  const vault = await featureVault(agent, woke)
+  const system = [briefFor(agent, project), vault.system].filter(Boolean).join('\n\n')
   const status = await featureStatus(agent)
   const channels = new Set<string>([agent.channelId])
   for (const e of events) {
@@ -548,8 +562,9 @@ async function buildPrompt(agent: Agent, events: AgentEvent[]): Promise<{ system
     `Now: ${nyNowLine()}.`,
     counts ? `Tracker: ${counts.open} open tickets, ${counts.mine} assigned to Brendon, ${counts.needsBrendon} marked as needing him.` : '',
     status ? `## Your area now\n\n${status}` : '',
+    vault.prompt,
     '## What woke you',
-    events.map(renderEvent).join('\n'),
+    woke,
     '## Your notebook',
     agent.notebook.trim() || '(empty. Start one with notebook_set once you learn something worth keeping.)',
     '## Your teammates',
