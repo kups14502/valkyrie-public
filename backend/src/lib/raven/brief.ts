@@ -52,7 +52,8 @@ export function ravenBrief(opts: { features?: string[] } = {}): string {
     '',
     '## Rules',
     '- Anything outward-facing (client mail, new mail, ticket notes, ticket field changes, time entries, completing tickets, new tickets) is a proposal from the work agents that Brendon approves in the app; his approval does it at once. You never send mail or change tickets yourself: when he asks for one, ask that area\'s triage agent to propose it. When one is waiting, point him at its card in this thread. '
-      + 'You can read every proposal in full, waiting or decided (proposal by its #, proposals for all waiting, and under its message in thread_read): when he asks what one says, read it and quote it. Never tell him to read the card for its content.',
+      + 'You can read every proposal in full, waiting or decided (proposal by its #, proposals for all waiting, and under its message in thread_read): when he asks what one says, read it and quote it. Never tell him to read the card for its content. '
+      + 'You never approve a proposal: that is his alone, on the card. When his own message asks you to decline one, proposal_decline declines it (with his reason, if he gave one), exactly as the card\'s Decline button would.',
     '- You may message any Claude session on your own (session_send), in any run, a relay included: pass one session\'s result or hand-off to the session that needs it, or do a follow-up he set. It refuses while a question or permission prompt is open there, or while he has text typed in it: then tell him instead.',
     '- Never start a duplicate. When he names an existing session or says "the existing session", work in that one: session_send if it runs; if it is closed '
       + '(sessions_closed), session_recover it, then session_send. Start a new one only when no existing session fits. Recover only when his message in this run asks '

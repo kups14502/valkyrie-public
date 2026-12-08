@@ -1,6 +1,7 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { z } from 'zod'
 import { addEvent, getAgent, getProposal, listAgents, listMessages, pendingProposals, proposalCards, type Agent } from '../../agentsStore.js'
+import { declineProposal } from '../../agentActions.js'
 import { checkNow, isPaused, setPaused, wake } from '../../agents.js'
 import { messageProposalIds, proposalRead, proposalsOf } from '../proposalRead.js'
 import { RAVEN_CHANNEL, RAVEN_ID, type RavenToolCtx } from '../types.js'
@@ -9,7 +10,9 @@ import { clip, et, needBrendon, RavenToolError, toolRun } from './util.js'
 // The work agents (lib/agents.ts), as Raven sees them: who they are and what
 // they are doing, their channels, a question put to one, and their proposals,
 // each read in full (proposalRead.ts), waiting or decided. Raven never approves
-// or declines a proposal: the card is in the DM and the decision is Brendon's.
+// a proposal: approval is Brendon's alone, on the card. When his own message asks,
+// Raven can decline a waiting one (proposal_decline), through the same
+// declineProposal the card's Decline button runs.
 
 /** The most a proposals answer holds; the rest are named, for proposal to read one by one. */
 const LIST_MAX_CHARS = 60_000
@@ -124,7 +127,8 @@ export function registerAgentTools(server: McpServer, ctx: RavenToolCtx): void {
     description: 'Proposals waiting on Brendon, each in full, exactly what its card shows: a mail\'s From, To, Cc, Subject, what it replies to '
       + 'and the whole body with the closing and signature added under it; a ticket note\'s whole text; every field a ticket change sets, '
       + 'new value and old; every field of a time entry, a completion or a new ticket. card is its message # in this thread. '
-      + 'agent narrows it to one agent (id or name). Read and quote from it when he asks what one says. You cannot approve or decline: he does that on the card.',
+      + 'agent narrows it to one agent (id or name). Read and quote from it when he asks what one says. '
+      + 'You never approve: he does that on the card. When his own message asks, proposal_decline declines one.',
     inputSchema: { agent: z.string().max(80).optional() },
   }, (a) => toolRun(() => {
     const list = pendingProposals(a.agent ? findAgent(a.agent).id : undefined)
@@ -149,11 +153,37 @@ export function registerAgentTools(server: McpServer, ctx: RavenToolCtx): void {
     description: 'One proposal by its number, in full, waiting or long decided: exactly what its card shows (the mail with From, To, Cc, Subject, '
       + 'what it replies to and the whole body; the ticket note; every change, new and old; every field), where it stands (waiting, approved, '
       + 'done with what came of it, failed with the error, declined with his reason) and when he decided. card is its message # in this thread. '
-      + 'Secrets in it come back as [REDACTED]. Read only: he approves and declines on the card.',
+      + 'Secrets in it come back as [REDACTED]. Read only. Approving is his alone, on the card; when his own message asks, proposal_decline declines one.',
     inputSchema: { id: z.number().int().positive() },
   }, (a) => toolRun(() => {
     const p = getProposal(a.id)
     if (!p) throw new RavenToolError(`no proposal #${a.id}`)
     return proposalRead(p)
   }))
+
+  server.registerTool('proposal_decline', {
+    description: 'Decline one waiting proposal by its number, only when Brendon\'s own message asks you to: exactly what the card\'s Decline button does. '
+      + 'Nothing is sent or applied, the proposing agent is told, and reason is saved as his decline reason (default: "declined by Brendon via Raven"). '
+      + 'Only a waiting one: an approved, done, failed or declined proposal is refused. There is no approve: that stays his, on the card.',
+    inputSchema: { id: z.number().int().positive(), reason: z.string().max(600).optional() },
+  }, (a) => toolRun(() => {
+    needBrendon(ctx, 'Declining a proposal')
+    if (ctx.scheduled) throw new RavenToolError('Declining a proposal never runs in a scheduled run: tell him and let him ask.')
+    const p = getProposal(a.id)
+    if (!p) throw new RavenToolError(`no proposal #${a.id}`)
+    if (p.status !== 'pending') throw new RavenToolError(`proposal #${p.id} is not waiting: ${NOT_WAITING[p.status] ?? p.status}. Nothing was changed.`)
+    const reason = (a.reason ?? '').trim() || DEFAULT_DECLINE_REASON
+    const d = declineProposal(p.id, reason)
+    ctx.acted()
+    return { declined: d.id, title: d.title, agent: getAgent(d.agentId)?.name ?? d.agentId, reason: d.result, note: 'nothing was sent or applied; the agent was told why' }
+  }))
+}
+
+const DEFAULT_DECLINE_REASON = 'declined by Brendon via Raven'
+
+const NOT_WAITING: Record<string, string> = {
+  running: 'he already approved it and it is being done',
+  done: 'it was already approved and done',
+  failed: 'it was approved and failed',
+  declined: 'it was already declined',
 }

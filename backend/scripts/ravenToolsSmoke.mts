@@ -580,7 +580,7 @@ ioMod.setRavenToolsIo(fakeIo)
 
 {
   const listed = (await (await client({ fromBrendon: true })).listTools()).tools.map((t) => t.name)
-  const want = ['agents', 'agent_channel', 'agent_ask', 'agents_pause', 'agent_check', 'proposals', 'proposal', 'main_terminals', 'sessions', 'session_start',
+  const want = ['agents', 'agent_channel', 'agent_ask', 'agents_pause', 'agent_check', 'proposals', 'proposal', 'proposal_decline', 'main_terminals', 'sessions', 'session_start',
     'session_send', 'session_read', 'session_screen', 'session_keys', 'session_watch', 'session_tend', 'thor_screen', 'thor_windows', 'thor_button', 'thor_click', 'thor_press', 'session_stop', 'session_keep', 'session_done', 'sessions_closed', 'session_recover', 'media_search', 'media_requests', 'media_request', 'vault_search', 'vault_read',
     'vault_recent', 'vault_list', 'vault_rule', 'vault_note', 'thor_files', 'thor_file_read', 'thor_files_search', 'tasks', 'task_add', 'task_done', 'projects',
     'project_get', 'tickets', 'inbox', 'calendar', 'calendar_add', 'brief', 'thread_search', 'thread_read',
@@ -595,7 +595,7 @@ ioMod.setRavenToolsIo(fakeIo)
 
 {
   const gated: [string, Record<string, unknown>][] = [
-    ['agents_pause', { paused: true }], ['agent_check', { agent: 'east-triage' }],
+    ['agents_pause', { paused: true }], ['agent_check', { agent: 'east-triage' }], ['proposal_decline', { id: 1 }],
     ['session_start', { target: 'work', prompt: 'hi' }],
     ['session_watch', { session: 'personal', on: true }], ['session_stop', { session: 'personal' }], ['session_done', { session: 'personal' }],
     ['session_recover', { session: 'closed one' }], ['session_recover', { area: 'Thor' }],
@@ -661,6 +661,45 @@ agents.syncRoster()
   r = await call('agents')
   show('agents', r.json)
   check('agents: pending count', r.json.agents.find((a: { id: string }) => a.id === 'east-triage')?.pendingProposals === 1, r.json)
+}
+
+// ----------------------------------------------------- proposal_decline ---
+
+{
+  // only proposals this test makes: none of his real ones live in the scratch data dir
+  const mk = (title: string) => store.addProposal({ agentId: 'north-triage', channelId: 'north-triage', kind: 'mail_reply', title, payload: {} })
+  const seen = (id: number) => store.openEvents('north-triage').find((e) => e.kind === 'proposal' && e.payload.id === id)
+  const a = mk('Reply to the north printer ask')
+  let before = acted
+  let r = await call('proposal_decline', { id: a.id, reason: 'he will call them instead' })
+  let ev = seen(a.id)
+  check('proposal_decline: declines a waiting one with his reason', !r.isError && r.json?.declined === a.id && store.getProposal(a.id)?.status === 'declined'
+    && store.getProposal(a.id)?.result === 'he will call them instead' && acted === before + 1, { r, p: store.getProposal(a.id) })
+  check('proposal_decline: the agent sees the reason', ev?.payload.status === 'declined' && ev.payload.reason === 'he will call them instead', ev)
+  check('proposal_decline: the decline line in the agent channel, as the card writes it', store.listMessages('north-triage').some((m) => m.text === `Declined #${a.id}: he will call them instead`))
+  const b = mk('Reply to the north VPN ask')
+  r = await call('proposal_decline', { id: b.id })
+  ev = seen(b.id)
+  check('proposal_decline: the default reason', !r.isError && store.getProposal(b.id)?.result === 'declined by Brendon via Raven' && ev?.payload.reason === 'declined by Brendon via Raven', { r, ev })
+  before = acted
+  r = await call('proposal_decline', { id: a.id })
+  check('proposal_decline: an already declined one is refused', r.isError && /is not waiting: it was already declined/.test(r.text) && acted === before, r)
+  for (const [status, want] of [['running', /already approved/], ['done', /approved and done/], ['failed', /approved and failed/]] as const) {
+    const c = mk(`A ${status} one`)
+    store.moveProposal(c.id, ['pending'], status, { result: 'kept' })
+    r = await call('proposal_decline', { id: c.id })
+    check(`proposal_decline: refuses one that is ${status}`, r.isError && want.test(r.text) && store.getProposal(c.id)?.status === status && store.getProposal(c.id)?.result === 'kept', r)
+  }
+  r = await call('proposal_decline', { id: 999999 })
+  check('proposal_decline: a missing one is an error', r.isError && /no proposal #999999/.test(r.text), r)
+  const w = mk('Waits for him')
+  for (const [what, c] of [['a relay or agent answer', false], ['a scheduled run', { fromBrendon: false, scheduled: { wake: 'w-decline', kind: 'night', at: '02:00', day: today } }]] as const) {
+    r = await call('proposal_decline', { id: w.id }, c as boolean | Ctx)
+    check(`proposal_decline: refused in ${what}`, r.isError && /Brendon's own message/.test(r.text) && store.getProposal(w.id)?.status === 'pending' && !seen(w.id), r)
+  }
+  r = await call('proposal_decline', { id: w.id }, { fromBrendon: true, scheduled: { wake: 'w-decline2', kind: 'night', at: '02:00', day: today } })
+  check('proposal_decline: refused in a scheduled run even if marked from him', r.isError && store.getProposal(w.id)?.status === 'pending', r)
+  check('proposal_decline: no approve tool exists', !(await (await client({ fromBrendon: true })).listTools()).tools.some((t) => /approve/.test(t.name)))
 }
 
 // --------------------------------------------------------------- work ---
