@@ -130,7 +130,8 @@ export function parseRef(v: string | number): string {
     if (!m || m.channelId !== RAVEN_CHANNEL) throw new NeedsError(400, `no message #${id} in your thread`)
     return `#${id}`
   }
-  if (PATH_RE.test(s) && s.length <= 300) return s
+  // a document's link (/m/open?path=, thor_file_link) carries a whole thor path, %-encoded
+  if (PATH_RE.test(s) && (s.length <= 300 || (s.startsWith('/m/open?path=') && s.length <= 1000))) return s
   if (URL_RE.test(s) && s.length <= 1000) return s
   throw new NeedsError(400, 'ref is a thread message number (#123), an app path (/m/...) or an https:// link')
 }

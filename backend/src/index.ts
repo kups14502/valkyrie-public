@@ -31,6 +31,7 @@ import mealsRoute from './routes/meals.js'
 import supplementsRoute from './routes/supplements.js'
 import pushRoute from './routes/push.js'
 import projRoute from './routes/proj.js'
+import thorDocsRoute from './routes/thorDocs.js'
 import mcpRoute from './routes/mcp.js'
 import accountSwitchRoute from './routes/accountSwitch.js'
 import accountSigninRoute from './routes/accountSignin.js'
@@ -163,6 +164,7 @@ app.use('/api', mealsRoute)
 app.use('/api', supplementsRoute)
 app.use('/api', pushRoute)
 app.use('/api', projRoute)
+app.use('/api', thorDocsRoute)
 app.use('/api', mcpRoute)
 app.use('/api', accountSwitchRoute)
 app.use('/api', accountSigninRoute)

@@ -1,0 +1,43 @@
+/* One document on thor (OpenDoc.tsx, /m/open) inside the v2 page frame (calendar.css .vpg). Plain CSS on
+   top of v2.css; colors are the mode variables. The name large, three facts under hairlines, then the two
+   buttons: side by side when they fit, one under the other on a narrow phone, each a full thumb wide. */
+
+.od {
+  width: 100%;
+  max-width: 640px;
+  margin: 0 auto;
+  padding: 14px calc(20px + env(safe-area-inset-right)) 40px calc(20px + env(safe-area-inset-left));
+}
+.od-quiet { margin: 10px 2px; font-size: 13px; color: var(--dim); overflow-wrap: anywhere; }
+
+.od-card { display: flex; flex-direction: column; gap: 12px; }
+.od-kind { font-size: 11px; font-weight: 700; letter-spacing: .16em; color: var(--dim); }
+.od-name {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 650;
+  line-height: 1.25;
+  color: var(--fg);
+  text-shadow: var(--text-glow);
+  overflow-wrap: anywhere;
+}
+.od-card[data-state='loading'] .od-name { color: var(--text); }
+
+.od-facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  margin: 0;
+  border-top: 1px solid var(--line);
+}
+.od-facts dt, .od-facts dd { margin: 0; padding: 9px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
+.od-facts dt { padding-right: 18px; font-size: 11px; font-weight: 600; letter-spacing: .14em; text-transform: uppercase; color: var(--dim); align-self: center; }
+.od-facts dd { color: var(--text); min-width: 0; }
+.od-path { overflow-wrap: anywhere; font-size: 12.5px; }
+
+.od-error { margin: 0; font-size: 13px; color: var(--hot); text-shadow: var(--hot-glow); overflow-wrap: anywhere; }
+
+.od-actions { display: flex; gap: 10px; margin-top: 6px; }
+.od-actions > * { flex: 1 1 0; min-height: 46px; justify-content: center; }
+@media (max-width: 420px) {
+  .od-actions { flex-direction: column; }
+}

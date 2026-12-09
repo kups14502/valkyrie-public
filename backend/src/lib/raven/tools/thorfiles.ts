@@ -1,6 +1,7 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { z } from 'zod'
 import type { RavenToolCtx } from '../types.js'
+import { checkDocPath, docLink, DocPathError, workRoots } from '../../thorDocs.js'
 import { et, needBrendon, RavenToolError, toolRun } from './util.js'
 
 // Brendon's own files on thor, live and read-only, through thor's project-files
@@ -75,6 +76,8 @@ type Read = { path: string; size: number; mtime: number; offset?: number; next?:
 const kb = (n: number) => (n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${Math.round(n / 1024)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`)
 
 export function registerThorFileTools(server: McpServer, ctx: RavenToolCtx): void {
+  // his work libraries, from the api host's config (they name employers)
+  const libs = workRoots().map((r) => `${r.label}: ${r.path}`).join('; ')
   server.registerTool('thor_files', {
     description: "List a folder of Brendon's own files on thor, his PC, live. No path: the folders you can read (his Documents, Desktop, Downloads, "
       + 'C:\\Thor). A path is absolute (C:\\Users\\Brendon\\Documents\\Resume) or starts with a root label (Documents\\Resume). Places secrets live '
@@ -102,6 +105,24 @@ export function registerThorFileTools(server: McpServer, ctx: RavenToolCtx): voi
     if (r.binary) return `${r.path} is a .${r.type} file (${kb(r.size)}, changed ${et(r.mtime)}): not readable as text here. If he needs its contents, he can send it to you as an attachment.`
     const more = r.next != null ? `\n\n[more: call again with offset ${r.next}${r.from === 'docx' ? '' : ` of ${r.size} bytes`}]` : ''
     return `${r.path} (changed ${et(r.mtime)})\n\n${r.text ?? ''}${more}`
+  }))
+
+  server.registerTool('thor_file_link', {
+    description: "A link that opens one of Brendon's documents on thor from a tap: the page shows the file with Open on PC (its own app on "
+      + 'his screen, in front) and Download (to the phone or iPad he is on). path is absolute, in his Documents, Desktop, Downloads, C:\\Thor '
+      + `or a synced work library${libs ? ` (${libs}; client reports are under Clients\\<client>\\Reports)` : ''}. Documents only: programs, scripts and shortcuts are refused, and so are the places secrets live. Checks the file on thor and `
+      + 'returns its app path (/m/open?path=...): put it as is in a post ref or a Needs you ref so one tap opens it.',
+    inputSchema: { path: z.string().min(1).max(1024) },
+  }, (a) => toolRun(async () => {
+    let full: string
+    try { full = checkDocPath(a.path) } catch (e) {
+      if (e instanceof DocPathError) throw new RavenToolError(e.message)
+      throw e
+    }
+    const link = docLink(full)
+    const r = await thorGet<{ path: string; name: string; folder: string; size: number; mtime: number }>('/files/doc', { path: full })
+    if (!r.ok) return { link, checked: false, note: `${r.why}, so the file was not checked; the link opens it once thor answers` }
+    return { link, name: r.body.name, folder: r.body.folder, size: kb(r.body.size), changed: et(r.body.mtime), label: `Open ${r.body.name}`.slice(0, 80) }
   }))
 
   server.registerTool('thor_files_search', {

@@ -27,6 +27,7 @@ import { CalendarPage } from './screens/Calendar'
 import MealsPage from './screens/Meals'
 import InboxPage from './screens/Inbox'
 import TasksPage from './screens/Tasks'
+import OpenDocPage from './screens/OpenDoc'
 import Messages from './screens/Messages'
 import Desk, { DeskBadge } from './screens/Desk'
 import './v2.css'
@@ -232,6 +233,7 @@ export default function V2App() {
         <Route path="meals" element={<MealsPage />} />
         <Route path="inbox" element={<InboxPage />} />
         <Route path="tasks" element={<TasksPage />} />
+        <Route path="open" element={<OpenDocPage />} />
         {FEATURE_ROUTES.map((r) => <Route key={r.path} path={r.path} element={r.element} />)}
         <Route path=":screen/:sub?" element={<V2 screens={screens} />} />
       </Routes>

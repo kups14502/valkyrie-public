@@ -39,6 +39,7 @@ import { unitTests } from './tests/unit.mjs'
 import { inboxTests } from './tests/inbox.mjs'
 import { tasksTests } from './tests/tasks.mjs'
 import { todayTests } from './tests/today.mjs'
+import { opendocTests } from './tests/opendoc.mjs'
 import { hotkeysTests } from './tests/hotkeys.mjs'
 import { extraTests } from './tests/extra.mjs'
 import { ravenTests } from './tests/raven.mjs'
@@ -64,7 +65,7 @@ for (let i = 0; i < argv.length; i++) {
 
 // ---------- the tests ----------
 
-const all = [...freshnessTests(), ...terminalTests(), ...chatTests(), ...routeTests(), ...navigationTests(), ...writeTests(), ...uploadTests(), ...gapTests(), ...desktopTests(), ...parityTests(), ...accountTests(), ...schemeTests(), ...dashboardTests(), ...sessionTests(), ...windowTests(), ...hostTests(), ...apartmentTests(), ...unitTests(), ...inboxTests(), ...tasksTests(), ...todayTests(), ...hotkeysTests(), ...ravenTests(), ...deskTests(), ...extraTests()]
+const all = [...freshnessTests(), ...terminalTests(), ...chatTests(), ...routeTests(), ...navigationTests(), ...writeTests(), ...uploadTests(), ...gapTests(), ...desktopTests(), ...parityTests(), ...accountTests(), ...schemeTests(), ...dashboardTests(), ...sessionTests(), ...windowTests(), ...hostTests(), ...apartmentTests(), ...unitTests(), ...inboxTests(), ...tasksTests(), ...todayTests(), ...opendocTests(), ...hotkeysTests(), ...ravenTests(), ...deskTests(), ...extraTests()]
 const wanted = opt.only ? opt.only.split(',').map((s) => s.trim()).filter(Boolean) : []
 const groups = opt.group ? opt.group.split(',').map((s) => s.trim()).filter(Boolean) : []
 const tests = all.filter((t) => (!wanted.length || wanted.some((w) => t.name.includes(w) || t.group === w)) && (!groups.length || groups.includes(t.group)))

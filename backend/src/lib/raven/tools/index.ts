@@ -29,7 +29,7 @@ import { registerWorkTools } from './work.js'
 //   autoclose.ts a job Raven started that stays quiet after its answer is closed and marked done
 //   media.ts     Plex requests: search, request, live status
 //   vault.ts     the Obsidian vault, live on thor (odin's nightly copy when thor is off): search, read, list, recent, a new note
-//   thorfiles.ts his own files on thor, live and read-only: list, read, search
+//   thorfiles.ts his own files on thor, live and read-only: list, read, search, a one-tap link to a document
 //   thread.ts    Raven's own thread, every message since it began: search, read in full
 //   lights.ts    the Home Assistant lights through Valkyrie's light engine: list, set, one-time sunrise ramps, and the standing schedule
 //   work.ts      tasks, projects, tickets per work area, inbox, calendar (and a new event), the morning brief

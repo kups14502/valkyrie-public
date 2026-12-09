@@ -217,6 +217,11 @@ liveOnly('/files/read', (q, r) => {
   if (p.endsWith('.pdf')) return r.json({ path: p, size: 2_000_000, mtime: nowMs, binary: true, type: 'pdf' })
   r.json({ path: p, size: 10, mtime: nowMs, offset: 0, next: null, text: 'file text' })
 })
+liveOnly('/files/doc', (q, r) => {
+  const p = String(q.query.path)
+  if (p.includes('Gone')) return r.status(404).json({ error: 'no such file or folder' })
+  r.json({ path: p, name: p.slice(p.lastIndexOf('\\') + 1), folder: p.slice(0, p.lastIndexOf('\\')), root: 'Work', size: 230_656, mtime: nowMs, type: 'pdf' })
+})
 // thor's local model through project-files (/qwen/*, passed to the qwen gate on thor)
 let qwenAnswer: { status: number; body: unknown } = { status: 200, body: { ok: true, text: 'three titles', model: 'Qwen4-35B-A3B', quant: 'UD-IQ4_XS', finish: 'stop', tokens: { prompt: 40, completion: 412 }, tokPerSec: 63.7, ms: 6500, loadMs: 7700 } }
 const qwenAsks: { auth: string | undefined; body: Record<string, unknown> }[] = []
@@ -244,6 +249,7 @@ Object.assign(process.env, {
   RAVEN_VAULT_DIR: vaultLink,
   PROJECT_FILES_URL: `http://127.0.0.1:${apiPort}`,
   PROJECT_FILES_TOKEN: 'files-token',
+  THOR_DOC_ROOTS: 'Work=C:\\Users\\Brendon\\Example Corp\\Shared - Documents',
   // never thor: a launcher call that slipped past the fakes would fail here, not reach the desk
   THOR_LAUNCHER_HOST: '127.0.0.1',
   THOR_LAUNCHER_PORT: '9',
@@ -582,7 +588,7 @@ ioMod.setRavenToolsIo(fakeIo)
   const listed = (await (await client({ fromBrendon: true })).listTools()).tools.map((t) => t.name)
   const want = ['agents', 'agent_channel', 'agent_ask', 'agents_pause', 'agent_check', 'proposals', 'proposal', 'proposal_decline', 'main_terminals', 'sessions', 'session_start',
     'session_send', 'session_read', 'session_screen', 'session_keys', 'session_watch', 'session_tend', 'thor_screen', 'thor_windows', 'thor_button', 'thor_click', 'thor_press', 'session_stop', 'session_keep', 'session_done', 'sessions_closed', 'session_recover', 'media_search', 'media_requests', 'media_request', 'vault_search', 'vault_read',
-    'vault_recent', 'vault_list', 'vault_rule', 'vault_note', 'thor_files', 'thor_file_read', 'thor_files_search', 'tasks', 'task_add', 'task_done', 'projects',
+    'vault_recent', 'vault_list', 'vault_rule', 'vault_note', 'thor_files', 'thor_file_read', 'thor_file_link', 'thor_files_search', 'tasks', 'task_add', 'task_done', 'projects',
     'project_get', 'tickets', 'inbox', 'calendar', 'calendar_add', 'brief', 'thread_search', 'thread_read',
     'lights', 'light_set', 'light_sunrise', 'light_sunrise_cancel', 'light_schedule', 'needs_add', 'needs_list', 'needs_update', 'needs_done',
     'qwen_status', 'qwen_ask', 'backlog', 'backlog_add', 'backlog_mark', 'night_log']
@@ -1257,6 +1263,35 @@ agents.syncRoster()
   r = await call('thor_files_search', { query: 'resume', content: true })
   check('thor_files_search: files, lines, partial', !r.isError && r.json?.files?.length === 1 && r.json.lines?.length === 1 && /stopped early/.test(r.json.partial), r)
   check('thor_files_search: content goes to thor', thorReads.at(-1)?.q.content === '1', thorReads.at(-1))
+  // thor_file_link: checked here, then on thor; the link fits a Needs you ref and opens /m/open
+  const report = 'C:\\Users\\Brendon\\Example Corp\\Shared - Documents\\Clients\\ClientA\\Reports\\ClientA Budget (final).pdf'
+  r = await call('thor_file_link', { path: report }, false)
+  check('thor_file_link: a work library report, no message of his needed', !r.isError && r.json?.link?.startsWith('/m/open?path=C%3A%5CUsers%5CBrendon%5CExample')
+    && decodeURIComponent(r.json.link.slice('/m/open?path='.length)) === report && /%28final%29/.test(r.json.link) && r.json.name === 'ClientA Budget (final).pdf'
+    && r.json.size === '225 KB' && / ET$/.test(r.json.changed) && thorReads.at(-1)?.route === '/files/doc' && thorReads.at(-1)?.q.path === report, r)
+  const docLinkRef = r.json?.link as string
+  {
+    const { parseRef } = await import('../src/lib/raven/needs.ts')
+    const longLink = `/m/open?path=${'C%3A%5CUsers%5CBrendon%5CDocuments%5C' + 'a'.repeat(400)}.docx`
+    check('thor_file_link: its link is a Needs you ref as is, a long one too', parseRef(docLinkRef) === docLinkRef && parseRef(longLink) === longLink)
+    let threw = false
+    try { parseRef(`/m/tasks?x=${'a'.repeat(400)}`) } catch { threw = true }
+    check('Needs you refs: other app paths still stop at 300 characters', threw)
+  }
+  const seen = thorReads.length
+  for (const [bad, why] of [
+    ['C:\\Windows\\System32\\drivers\\etc\\hosts.txt', /outside/],
+    ['C:\\Users\\Brendon\\Documents\\tools\\setup.exe', /\.exe is not a document/],
+    ['C:\\Users\\Brendon\\Desktop\\Word.lnk', /\.lnk is not a document/],
+    ['C:\\Thor\\secrets\\notes.txt', /secrets live/],
+    ['C:\\Users\\Brendon\\Documents\\..\\AppData\\x.docx', /\.\. parts/],
+  ] as [string, RegExp][]) {
+    r = await call('thor_file_link', { path: bad })
+    check(`thor_file_link: refuses ${bad}`, r.isError && why.test(r.text), r)
+  }
+  check('thor_file_link: a refused path never reaches thor', thorReads.length === seen, thorReads.slice(seen))
+  r = await call('thor_file_link', { path: 'C:\\Users\\Brendon\\Documents\\Gone.docx' })
+  check("thor_file_link: thor's refusal is the answer", r.isError && /no such file/.test(r.text), r)
   // thor off: the vault reads the copy and says so; the files tools fail plainly
   process.env.PROJECT_FILES_URL = 'http://127.0.0.1:9'
   r = await call('vault_search', { query: 'SPOOLER' })
