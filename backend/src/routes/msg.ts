@@ -11,7 +11,7 @@ import { actionResult, approveProposal, declineAllProposals, declineProposal } f
 import { feedStatus, ingestMail, ingestTeams } from '../lib/workFeeds.js'
 import { PsaError, type Franchise } from '../lib/psa.js'
 import { franchiseConf } from '../lib/workConfig.js'
-import { RAVEN_CHANNEL } from '../lib/raven/types.js'
+import { FOR_YOU_CHANNEL, RAVEN_CHANNEL } from '../lib/raven/types.js'
 import { brendonToRaven } from '../lib/raven/run.js'
 import { needsCount } from '../lib/raven/needs.js'
 
@@ -88,11 +88,14 @@ router.get('/msg/overview', h((req, res) => {
 // would count each mirrored post twice). Through Cloudflare the thread is hidden.
 router.get('/msg/count', h((req, res) => {
   const visible = new Set(listChannels().filter((c) => !hiddenArea(req, c.area)).map((c) => c.id))
-  const raven = visible.has(RAVEN_CHANNEL) ? unreadCounts().get(RAVEN_CHANNEL) : undefined
+  const counts = unreadCounts()
+  const raven = visible.has(RAVEN_CHANNEL) ? counts.get(RAVEN_CHANNEL) : undefined
   // needs: the rows on Needs you (lib/raven/needs.ts), the Raven tab's second badge; only where the Raven tab shows
   res.json({
     unread: raven?.unread ?? 0, notify: raven?.notify ?? 0, pending: pendingProposals().filter((p) => visible.has(p.channelId)).length,
     needs: visible.has(RAVEN_CHANNEL) && !viaCloudflare(req) ? needsCount() : 0,
+    // Raven: For you (lib/raven/notify.ts), its unread items: the strip's bell
+    forYou: visible.has(FOR_YOU_CHANNEL) ? counts.get(FOR_YOU_CHANNEL)?.unread ?? 0 : 0,
   })
 }))
 
@@ -122,6 +125,8 @@ router.post('/msg/channels/:id/messages', h((req, res) => {
   const ch = channelFor(req)
   const text = typeof req.body?.text === 'string' ? req.body.text : ''
   // an app from before Raven posting in its thread: Raven answers it
+  // the For you DM is Raven's items alone: an answer goes in the Raven thread
+  if (ch.id === FOR_YOU_CHANNEL) throw new AgentError(400, 'For you takes no replies: answer in the Raven thread')
   if (ch.id === RAVEN_CHANNEL) {
     res.json({ ok: true, message: messagesView([brendonToRaven({ text })])[0], woke: ['raven'] })
     return

@@ -63,6 +63,8 @@ import { layoutReport } from '../lib/checks.mjs'
 import { fixtures } from './upload.mjs'
 import { quietThor } from '../lib/fixtures.mjs'
 import { TAURI_DRAG, tauriStub } from '../lib/tauri.mjs'
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 
 const ok = (body, status = 200) => ({ status, body })
 const ROUTE = '/m/raven'
@@ -367,6 +369,34 @@ async function waitFor(fn, timeout = 15_000, what = 'the fake') {
 
 /** Waits in the page with a long timeout: on a busy host one read takes seconds. */
 const until = (page, fn, message, args = [], timeout = 60_000) => page.waitFor(fn, { args, timeout, interval: 250, message })
+
+// Raven's message #3870 (2026-12-09 10:34 PM ET) as it was sent: the three shop photos that opened a black page
+// (2026-12-10 1:08 AM ET, "when i click on any of the shop buttons i just get this page"). Each was a router link to
+// /api/raven/files/<id>, a path with no page; now each opens the photo in the app's viewer (components/AppLink).
+const SHOP_PHOTOS = [
+  { id: '56f3cfc080103df4b714f92e', alt: 'Shop A: crewneck' },
+  { id: '13ee1cd99f7d17048c2eeb84', alt: 'Shop B: mug' },
+  { id: '110597a9f59f4d9bcc2d9a39', alt: 'Shop C: framed print' },
+]
+const SHOP_TEXT = `These are the first model photos, one from each shop.
+
+${SHOP_PHOTOS.map((p) => `![${p.alt}](/api/raven/files/${p.id})`).join('\n')}
+
+They go first on new listings.`
+
+/**
+ * A shop photo's bytes: the real picture from VALKYRIE_E2E_SHOP_PHOTOS/<id>.png (or .jpg) when that folder is
+ * given (copied from odin's backend/data/raven-files, never committed), else a picture that says which shop it is.
+ */
+function shopPhoto(p) {
+  const dir = process.env.VALKYRIE_E2E_SHOP_PHOTOS
+  for (const [ext, type] of [['png', 'image/png'], ['jpg', 'image/jpeg']]) {
+    const f = dir ? join(dir, `${p.id}.${ext}`) : ''
+    if (f && existsSync(f)) return { status: 200, body: readFileSync(f), type }
+  }
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="900" height="900"><rect width="900" height="900" fill="#1d2b3a"/><text x="450" y="460" font-family="sans-serif" font-size="64" fill="#fd0" text-anchor="middle">${p.alt}</text></svg>`
+  return { status: 200, body: svg, type: 'image/svg+xml' }
+}
 
 async function fits(t, page, tag) {
   const r = await page.eval(layoutReport)
@@ -2542,6 +2572,66 @@ export function ravenTests() {
         await sleep(200)
         await fits(t, page, `${ROUTE} copy @${device}`)
         await t.shot(page, 'buttons')
+      },
+    })
+  }
+
+  // The three shop photos in Raven's line (SHOP_PHOTOS): each tap shows that shop's photo over the thread and the app
+  // stays on Raven. Before the fix a tap moved the app to /api/raven/files/<id>: the classic header over a black page
+  // (v0.3.257), then "No page here" (v0.3.258). With --shots, one picture per shop.
+  for (const device of ['desktop', 'ipad']) {
+    tests.push({
+      name: `raven:shop-photos:${device}`,
+      group: 'raven',
+      device,
+      timeout: 300_000,
+      async run(t) {
+        const page = await t.page()
+        const st = ravenBackend(page, { replyMs: -1, unread: 0 })
+        const last = st.messages[st.messages.length - 1]
+        st.messages.push({ id: 109, author: 'raven', text: SHOP_TEXT, createdAt: iso(Date.parse(last.createdAt) + MIN), refs: [], meta: { tier: 'sonnet', model: 'claude-sonnet-5-5', effort: 'medium' }, proposal: null })
+        const gets = []
+        for (const p of SHOP_PHOTOS) {
+          page.mock(`/api/raven/files/${p.id}`, () => { gets.push(p.id); return shopPhoto(p) })
+        }
+        await page.goto(ROUTE)
+        await threadUp(page)
+        await until(page, (ids) => ids.every((id) => document.querySelector(`.rv .rv-md a[data-raven-file="${id}"]`)), 'the three shop links did not show', [SHOP_PHOTOS.map((p) => p.id)], UP_MS)
+        const words = await page.eval((ids) => ids.map((id) => document.querySelector(`.rv .rv-md a[data-raven-file="${id}"]`)?.textContent ?? ''), SHOP_PHOTOS.map((p) => p.id))
+        t.check(JSON.stringify(words) === JSON.stringify(SHOP_PHOTOS.map((p) => p.alt)), `the links read ${JSON.stringify(words)}`)
+        for (const [i, p] of SHOP_PHOTOS.entries()) {
+          const sel = `.rv .rv-md a[data-raven-file="${p.id}"]`
+          await page.eval((s) => document.querySelector(s)?.scrollIntoView({ block: 'center', behavior: 'instant' }), sel)
+          await sleep(300)
+          await page.tap({ sel }, { wait: 40_000 })
+          await until(page, () => {
+            const img = document.querySelector('.vk-photo .vk-photo-img')
+            return !!img && img.complete && img.naturalWidth > 0
+          }, `${p.alt}: the photo did not open`)
+            .catch((e) => t.check(false, e.message))
+          const at = await page.eval(() => ({
+            path: location.pathname,
+            // the classic view ("No page here" lives in its Shell, data-shell): a line of the thread may quote those words
+            classic: !!document.querySelector('[data-shell]'),
+            name: document.querySelector('.vk-photo')?.getAttribute('aria-label') ?? null,
+            src: document.querySelector('.vk-photo .vk-photo-img')?.getAttribute('src') ?? null,
+          }))
+          t.check(at.path === ROUTE, `${p.alt}: the tap moved the app to ${at.path}`)
+          t.check(!at.classic, `${p.alt}: the classic view is showing: ${JSON.stringify(at)}`)
+          t.check(at.name === p.alt, `${p.alt}: the viewer is named ${JSON.stringify(at.name)}`)
+          t.check(new RegExp(`/api/raven/files/${p.id}(\\?|$)`).test(at.src ?? ''), `${p.alt}: the viewer shows ${at.src}`)
+          // the picture whole: after the viewer's own fade-in, not through it
+          await until(page, () => !(document.querySelector('.vk-photo')?.getAnimations({ subtree: true }) ?? []).some((x) => x.playState === 'running'), `${p.alt}: the viewer is still fading in`, [], 5000)
+            .catch((e) => t.check(false, e.message))
+          await t.shot(page, `shop-${'abc'[i]}`)
+          if (device === 'desktop') await page.key('Escape')
+          else await page.tap({ sel: '.vk-photo-x' }, { wait: 40_000 })
+          await until(page, () => !document.querySelector('.vk-photo'), `${p.alt}: the viewer did not close`)
+        }
+        for (const p of SHOP_PHOTOS) t.check(gets.includes(p.id), `${p.alt}: the photo was never read from /api/raven/files/${p.id}`)
+        const end = await page.eval(() => location.pathname)
+        t.check(end === ROUTE, `the thread ended at ${end}`)
+        await fits(t, page, `${ROUTE} shop photos @${device}`)
       },
     })
   }

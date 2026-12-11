@@ -77,7 +77,7 @@ export function useRavenNeeds(on: boolean) {
 const UNREAD_KEY = 'raven-unread'
 
 /** Raven's unread count for the Raven tab's badge (GET /api/msg/count), and the rows on Needs you. */
-export function useRavenUnread(): Live<{ unread: number; needs?: number }> {
+export function useRavenUnread(): Live<{ unread: number; needs?: number; forYou?: number }> {
   return useLive(UNREAD_KEY, fetchMsgCount, 30_000)
 }
 

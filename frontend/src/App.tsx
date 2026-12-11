@@ -10,6 +10,7 @@ import { WindowControls } from './components/TauriTitleBar'
 import { UpdateAlarm } from './components/UpdateAlarm'
 import { CommandPalette, openCommandPalette } from './components/CommandPalette'
 import { ErrorBoundary } from './components/ErrorBoundary'
+import { reportCrash } from './lib/crashLog'
 import { AuthGate } from './components/AuthGate'
 import { useRavenWidgetBridge } from './lib/ravenWidget'
 import { clearToken, setAuthSkipped, isTauri, isTauriMobile } from './lib/auth'
@@ -314,6 +315,25 @@ function PageContainer({ children }: { children: ReactNode }) {
   return <div className="mx-auto w-full max-w-[1800px]">{children}</div>
 }
 
+/** The classic router's answer for an address it has no page for. */
+function NoRoute() {
+  const location = useLocation()
+  const where = `${location.pathname}${location.search}`
+  useEffect(() => { reportCrash({ kind: 'no-route', message: `No page at ${where}`, where: 'classic router' }) }, [where])
+  return (
+    <div className="mx-auto mt-6 max-w-[840px] border border-[rgba(255,95,114,0.35)] bg-[rgba(20,10,16,0.92)] p-5 text-[var(--color-text)]">
+      <div className="text-[11px] uppercase tracking-[0.28em] text-[#ff8b98]">No page here</div>
+      <p className="mt-2 text-[var(--color-text-dim)]">Valkyrie has no page at this address. It was sent to odin.</p>
+      <pre className="mt-3 whitespace-pre-wrap text-[#ffd3d9]">{where}</pre>
+      <div className="mt-3 flex flex-wrap gap-2">
+        <button type="button" className={MENU_ICON} onClick={() => window.history.back()}>Back</button>
+        <button type="button" className={MENU_ICON} onClick={() => window.location.assign('/m/dashboard')}>Dashboard</button>
+        <button type="button" className={MENU_ICON} onClick={() => window.location.reload()}>Reload</button>
+      </div>
+    </div>
+  )
+}
+
 function Shell() {
   const [menuOpen, setMenuOpen] = useState(false)
   const location = useLocation()
@@ -438,10 +458,13 @@ function Shell() {
             : 'overflow-y-auto overflow-x-hidden px-3 py-5 sm:px-6 sm:py-8'
         }`}
       >
+        {/* Everything under the header: a crash in Suspense itself or a lazy page that will not load lands
+            here (error, Back, Reload, sent to odin), never a black page under the title strip. */}
+        <ErrorBoundary compact label="Page" onBack={() => window.history.back()}>
         <Suspense fallback={<PageFallback />}>
           {/* Per-route boundary: a crash in one page shows an inline error and
               keeps the nav usable; the key resets it when you navigate away. */}
-          <ErrorBoundary compact key={location.pathname}>
+          <ErrorBoundary compact key={location.pathname} onBack={() => window.history.back()}>
           <Routes>
             <Route path="/" element={<RootRedirect />} />
             <Route path="/dashboard" element={<PageContainer><Dashboard /></PageContainer>} />
@@ -473,9 +496,13 @@ function Shell() {
             <Route path="/settings" element={<PageContainer><Settings /></PageContainer>} />
             <Route path="/phone" element={<Phone />} />
             {FEATURE_PAGES.map(({ path, Page }) => <Route key={path} path={path} element={<PageContainer><Page /></PageContainer>} />)}
+            {/* An address with no page used to render nothing: the header over a black page (2026-12-10).
+                Now it says so, offers a way back, and tells odin which address it was. */}
+            <Route path="*" element={<NoRoute />} />
           </Routes>
           </ErrorBoundary>
         </Suspense>
+        </ErrorBoundary>
       </main>
       {/* Music now-playing bar. Empty (renders nothing) until a track is queued;
           shrink-0 like the header, so main gives up the height instead of

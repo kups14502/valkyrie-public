@@ -129,6 +129,24 @@ export function screenVerdict(screen: string | null | undefined, undimmed?: stri
   return { state: v.promptEmpty ? 'idle' : 'typed', ...base }
 }
 
+/**
+ * A thor window's screen with Claude Code's prompt suggestion taken out. The suggestion is dim text in an empty prompt
+ * ("❯ continue"), and a console read keeps no dim, so it read as typed text: session_send refused, and Raven's
+ * ctrl+u and backspace changed nothing, as there was nothing to clear (Crewtastrophe, 2026-12-09). Claude Code parks
+ * the cursor where the next character goes: on the prompt line right after "❯ " with text past it, that text is the
+ * suggestion. (Typed text with the cursor moved home reads the same; Raven presses end first when it clears one.)
+ */
+export function dropSuggestion(screen: string, cursorX: unknown, cursorY: unknown): string {
+  if (!Number.isInteger(cursorX) || !Number.isInteger(cursorY)) return screen
+  const rows = screen.split('\n')
+  const row = rows[cursorY as number]
+  // Claude Code draws a no-break space after the ❯
+  const m = row === undefined ? null : /^([❯>][ \u00a0])\S/.exec(row)
+  if (!m || cursorX !== m[1].length) return screen
+  rows[cursorY as number] = m[1].trimEnd()
+  return rows.join('\n')
+}
+
 /** The last lines of a screen, blank runs squeezed, for a tool's answer. */
 export function screenTail(screen: string, lines = 45): string {
   const all = screen.replace(/\r/g, '').split('\n').map((l) => l.replace(/\s+$/, ''))
@@ -253,7 +271,7 @@ const real: OutsideIo = {
     if (o.via === 'console') {
       const r = await thorHands('POST', '/console/screen', { pid: o.pid })
       if (!r || r.status !== 200 || typeof r.body.screen !== 'string') handsError(r, 'reading its screen')
-      return r.body.screen as string
+      return dropSuggestion(r.body.screen as string, r.body.cursorX, r.body.cursorY)
     }
     if (o.via === 'ssh') {
       const r = await sshHands(['screen', String(o.pid)])

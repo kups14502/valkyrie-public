@@ -1,8 +1,8 @@
 import { memo, useMemo, type ReactNode } from 'react'
 import ReactMarkdown, { type Components } from 'react-markdown'
-import { Link } from 'react-router-dom'
 import remarkGfm from 'remark-gfm'
 import { safeHref } from '../lib/safeHref'
+import { AppLink } from './AppLink'
 import { markdownToPlain } from '../lib/mdPlain'
 import { CopyButton, TapCode } from './CopyButton'
 
@@ -18,6 +18,13 @@ import { CopyButton, TapCode } from './CopyButton'
 // thor: raw HTML is skipped, never parsed (no rehype-raw), a URL survives only
 // as http, https, mailto or a same-origin path, and images become links, so a
 // note cannot make the browser fetch anything on its own.
+//
+// A same-origin path is a router link only where the app has a page
+// (AppLink, lib/appRoutes.ts linkTarget). A Raven file (![Shop A](/api/raven/files/<id>))
+// opens from odin, a picture in the app's viewer; another /api/ address opens
+// from odin in a new window; a path with no page is plain text. Every one used
+// to be a router link: Raven's three shop photos sent the app to
+// /api/raven/files/<id>, the classic header over a black page (2026-12-10).
 
 // Re-exported because the links and files tabs gate their own anchors on the same
 // rule the renderer uses, so a URL blocked in a note is blocked everywhere.
@@ -26,11 +33,13 @@ export { safeHref }
 
 const LINK = 'text-[var(--color-accent)] underline underline-offset-2 break-words hover:opacity-80'
 
-function SafeLink({ href, children }: { href: string | undefined; children: ReactNode }) {
+const DIM = 'break-words text-[var(--color-text-dim)]'
+
+/** image: the alt text when the link stands for a Markdown image */
+function SafeLink({ href, image, children }: { href: string | undefined; image?: string; children: ReactNode }) {
   const safe = href ? safeHref(href) : null
-  if (!safe) return <span className="break-words text-[var(--color-text-dim)]">{children}</span>
-  if (safe.startsWith('/')) return <Link to={safe} className={LINK}>{children}</Link>
-  return <a href={safe} target="_blank" rel="noopener noreferrer" className={LINK}>{children}</a>
+  if (!safe) return <span className={DIM}>{children}</span>
+  return <AppLink safe={safe} className={LINK} none={DIM} image={image}>{children}</AppLink>
 }
 
 const components: Components = {
@@ -42,7 +51,7 @@ const components: Components = {
   ol: ({ children }) => <ol className="my-2 first:mt-0 last:mb-0 list-decimal space-y-1 pl-5 marker:text-[var(--color-text-faint)]">{children}</ol>,
   li: ({ children }) => <li className="leading-relaxed break-words [&>ul]:my-1 [&>ol]:my-1">{children}</li>,
   a: ({ children, href }) => <SafeLink href={href}>{children}</SafeLink>,
-  img: ({ src, alt }) => <SafeLink href={typeof src === 'string' ? src : undefined}>{alt || 'image'}</SafeLink>,
+  img: ({ src, alt }) => <SafeLink href={typeof src === 'string' ? src : undefined} image={alt || 'image'}>{alt || 'image'}</SafeLink>,
   strong: ({ children }) => <strong className="font-semibold text-[var(--color-text)]">{children}</strong>,
   em: ({ children }) => <em className="italic">{children}</em>,
   blockquote: ({ children }) => (

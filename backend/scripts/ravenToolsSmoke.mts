@@ -590,7 +590,7 @@ ioMod.setRavenToolsIo(fakeIo)
     'session_send', 'session_read', 'session_screen', 'session_keys', 'session_watch', 'session_tend', 'thor_screen', 'thor_windows', 'thor_button', 'thor_click', 'thor_press', 'session_stop', 'session_keep', 'session_done', 'sessions_closed', 'session_recover', 'media_search', 'media_requests', 'media_request', 'vault_search', 'vault_read',
     'vault_recent', 'vault_list', 'vault_rule', 'vault_note', 'thor_files', 'thor_file_read', 'thor_file_link', 'thor_files_search', 'tasks', 'task_add', 'task_done', 'projects',
     'project_get', 'tickets', 'inbox', 'calendar', 'calendar_add', 'brief', 'thread_search', 'thread_read',
-    'lights', 'light_set', 'light_sunrise', 'light_sunrise_cancel', 'light_schedule', 'needs_add', 'needs_list', 'needs_update', 'needs_done',
+    'lights', 'light_set', 'light_sunrise', 'light_sunrise_cancel', 'light_schedule', 'needs_add', 'notify', 'notify_log', 'needs_list', 'needs_update', 'needs_done',
     'qwen_status', 'qwen_ask', 'backlog', 'backlog_add', 'backlog_mark', 'night_log']
   check('every tool is registered', want.every((n) => listed.includes(n)), want.filter((n) => !listed.includes(n)))
   check('the core tools are left to the endpoint', !['post', 'notebook_set', 'now', 'attachment', 'attachments'].some((n) => listed.includes(n)), listed)
@@ -1393,6 +1393,20 @@ agents.syncRoster()
     check('session_keys: a window on thor gets the keys', !r.isError && outKeys.length === 1 && outKeys[0].sid === BOARD_ID && outKeys[0].keys.join() === '1', { r, outKeys })
     r = await call('session_keys', { session: 'router', keys: ['rm -rf'] })
     check('session_keys: only named keys', r.isError && /no key/.test(r.text) && outKeys.length === 1, r)
+    // a window whose empty prompt shows Claude's dim suggestion: thor's console read has no dim, the cursor at the
+    // prompt's start tells (Crewtastrophe, 2026-12-09: "❯ continue" read typed, and ctrl+u had nothing to clear)
+    {
+      const SUGGESTED = ['● Done.', '', '──────────── Crewtastrophe ─', '❯\u00a0continue', '────────────────────────────', '  ⏵⏵ bypass permissions on'].join('\n')
+      outScreens.set(BOARD_ID, outsideMod.dropSuggestion(SUGGESTED, 2, 3))
+      r = await call('session_keys', { session: 'router', keys: ['end', 'ctrl+u', 'backspace'] })
+      check('session_keys: the clearing keys reach a window on thor, and its suggestion reads idle', !r.isError && outKeys.at(-1)?.keys.join() === 'end,ctrl+u,backspace'
+        && r.json?.state === 'idle', { r, outKeys })
+      check('dropSuggestion: text past the cursor at the prompt start is the suggestion; typed text (cursor after it) stays',
+        outsideMod.screenVerdict(outsideMod.dropSuggestion(SUGGESTED, 2, 3)).state === 'idle'
+        && outsideMod.screenVerdict(outsideMod.dropSuggestion(SUGGESTED, 10, 3)).state === 'typed'
+        && outsideMod.dropSuggestion(SUGGESTED, 2, 0) === SUGGESTED && outsideMod.dropSuggestion(SUGGESTED, undefined, 3) === SUGGESTED)
+      outScreens.set(BOARD_ID, DIALOG)
+    }
     outScreens.set(BOARD_ID, TYPED)
     r = await call('session_send', { session: 'router', text: 'hello' })
     check('session_send: a window with text typed in it is left alone', r.isError && /Brendon is typing/.test(r.text) && !outTyped.length, r)

@@ -362,7 +362,26 @@
 }
 .vc-term-pop[data-pressed] { background: color-mix(in srgb, var(--fg) 12%, #000); }
 .vc-term-pop[data-pressed] .vl-icon { color: var(--fg); }
+/* a live row with its terminal (Claude.tsx RowTerm): the row, then that pane's buttons in Open terminals' look */
+.vc-iline { display: flex; align-items: stretch; }
+.vc-iline > .vc-swipe { flex: 1; min-width: 0; }
+.vc-term-go {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 44px;
+  padding: 0 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  border-left: 1px solid var(--line);
+  transition: background-color .15s;
+}
+.vc-term-go[data-pressed] { background: color-mix(in srgb, var(--fg) 12%, #000); color: var(--fg); }
 @media (hover: hover) and (pointer: fine) {
+  .vc-term-go:hover { background: color-mix(in srgb, var(--fg) 6%, #000); color: var(--fg); }
   .vc-term-main:hover { background: color-mix(in srgb, var(--fg) 6%, #000); }
   .vc-term-x:hover { color: var(--acc2); }
   .vc-term-pop:hover { background: color-mix(in srgb, var(--fg) 6%, #000); }

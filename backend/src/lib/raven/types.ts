@@ -1,3 +1,4 @@
+import type { DraftPart } from './draftBox.js'
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import type { Ref } from '../agentsStore.js'
 import type { ScheduledWake } from './schedule.js'
@@ -10,6 +11,9 @@ import type { ScheduledWake } from './schedule.js'
 export const RAVEN_ID = 'raven'
 export const RAVEN_CHANNEL = 'raven'
 export const RAVEN_NAME = 'Raven'
+/** Raven's second DM (lib/raven/notify.ts): only what needs Brendon's reply, attention or eyes, one item a message. */
+export const FOR_YOU_CHANNEL = 'raven-foryou'
+export const FOR_YOU_NAME = 'Raven: For you'
 
 /** A model's key in Raven's catalog (lib/raven/models.ts: opus, sonnet, haiku, fable-5-2, fable, or one RAVEN_MODELS adds). */
 export type RavenTier = string
@@ -35,8 +39,28 @@ export type RavenSettings = {
 /** A file Brendon attached (stored on odin under the data dir, raven-files/). */
 export type RavenFile = { id: string; name: string; mime: string; size: number; createdAt: string }
 
+/** One "For you" item (lib/raven/notify.ts), on its message in that DM. */
+export type ForYouMeta = {
+  /** its row in the notify log */
+  notifyId: number
+  title: string
+  area: string
+  areaLabel: string
+  urgent?: boolean
+  /** what a tap opens: an app path or an https link */
+  open?: string | null
+  /** raven (notify), needs (needs_add), auto (a proposal card or a feature ask), reminder (a task due) */
+  source: string
+  /** why a work item is here and not in his mail (the mail failed) */
+  note?: string
+  /** the text as Raven's words and draft cards (lib/raven/draftBox.ts), only when it holds a draft */
+  parts?: DraftPart[]
+}
+
 /** What a message carries beyond its text (messages.meta, JSON). Every field optional. */
 export type RavenMeta = {
+  /** an item in the "For you" DM */
+  forYou?: ForYouMeta
   /** Raven's reply: the tier, model id and effort the router chose, and its one-line reason */
   tier?: RavenTier
   model?: string

@@ -235,6 +235,15 @@ export function panesState() {
   ]
 }
 
+/** A pane running the board's live session (resumed in the page): it shows on that session's Live row, not under Open terminals. */
+export function livePane() {
+  const now = Date.now()
+  return {
+    name: 'vk-e2e00000b3', label: 'E2E live session', host: 'thor', mode: 'resume', target: BOARD_IDS.live, sessionId: BOARD_IDS.live,
+    createdAt: now - 120_000, activityAt: now - 20_000, clients: 0, dead: false, deadStatus: null, deadText: '', size: '80x24', projectId: '',
+  }
+}
+
 // ---------- a Valkyrie project with a checklist and a reminder ----------
 
 export const PROJ_ID = 'e2e-proj'

@@ -23,7 +23,14 @@ export type PushStatus = {
   configured: boolean
   publicKey: string
   subscriptions: PushSubscriptionInfo[]
+  /** foryou: only Raven: For you buzzes the phone; all: every alert, as before (absent from an older backend) */
+  mode?: PushMode
 }
+
+export type PushMode = 'foryou' | 'all'
+
+export const setPushMode = async (mode: PushMode): Promise<PushMode> =>
+  (await api.post<{ ok: boolean; mode: PushMode }>('/push/mode', { mode })).data.mode
 
 export const fetchPushStatus = async (): Promise<PushStatus> =>
   (await api.get<PushStatus>('/push/status')).data

@@ -25,6 +25,7 @@ import {
 } from './models.js'
 import { chooseRoute, needsRouter, ravenSettings, type Route } from './settings.js'
 import { ravenPush } from './push.js'
+import { startNotifyWatcher } from './notify.js'
 import {
   clock12, JOB_CAP, markReported, morningReport, NO_RESTART_ET, PROACTIVE_TARGETS, setWatchLabel, startRavenSchedule, watchLabel, type ScheduledWake,
 } from './schedule.js'
@@ -1029,6 +1030,8 @@ export function startRaven(feats: RavenFeature[] = []): void {
   started = true
   features = feats
   ensureRavenChannel()
+  // Raven: For you, and the pass a minute that tells him once about each proposal card and feature ask (lib/raven/notify.ts)
+  startNotifyWatcher()
   const stale = failStaleRuns(RAVEN_ID)
   if (stale) console.warn(`[raven] closed ${stale} run(s) cut off by the restart`)
   setState({ status: 'idle', statusNote: '', tier: null, model: null, effort: null })

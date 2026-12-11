@@ -4,6 +4,8 @@
 //
 //   AI > Sessions   the done fold and Undo per row, select mode (long press,
 //                   Mark done, Undo), open terminals (reattach, two-tap close),
+//                   a live session's own terminal on its Live row (one row, its
+//                   reattach, pop-out and two-tap close; phone, iPad, desktop),
 //                   Stop all (panes first, then sessions, one at a time),
 //                   search over title, project and folder, resume on thor's screen
 //   AI > Projects   a project's detail: tick and add tasks, cancel and add
@@ -19,10 +21,11 @@
 // The terminal and the uploads have their own files (terminal.mjs, upload.mjs).
 
 import { sleep } from '../lib/cdp.mjs'
+import { tauriStub } from '../lib/tauri.mjs'
 import { hostsDoc } from './hosts.mjs'
 import {
   BOARD_IDS, ODIN_TARGETS, PROJ_ID, SESSION_HOSTS, TARGETS,
-  applyLight, fullBoardState, lightsState, panesState, projList, projState, quietThor, rgbState,
+  applyLight, fullBoardState, lightsState, livePane, panesState, projList, projState, quietThor, rgbState,
   shiftKey, trackerState, trackerWindow,
 } from '../lib/fixtures.mjs'
 
@@ -69,6 +72,15 @@ function setValue(sel, v, events = ['input']) {
 }
 
 const row = (id) => `.vc-item[data-row="${id}"]`
+
+/** window.open recorded instead of opening anything (as in windows.mjs). */
+const CAPTURE_OPEN = `(() => {
+  const opens = window.__opens = []
+  window.open = (url, name, features) => {
+    opens.push({ url: String(url), name: String(name ?? ''), features: String(features ?? '') })
+    return { closed: false, focus() {}, close() { this.closed = true } }
+  }
+})()`
 
 // ---------- AI > Sessions ----------
 
@@ -202,6 +214,129 @@ function sessionTests() {
         t.check(!(await page.blockedNav()).length, 'reattach headed for the classic terminal')
       },
     },
+    // A pane running a live session: the session shows once, on its Live row,
+    // with the pane's reattach, pop-out (where windows exist) and two-tap close
+    // there; Open terminals keeps the panes no live row has. 'app' is the
+    // desktop app (the Tauri stand-in), where a pop-out is always offered; a
+    // desktop browser offers it only with a fine pointer, which a headless
+    // shell may not report (win:browser:* fail there for the same reason).
+    ...[['phone', 'phone'], ['ipad', 'ipad'], ['desktop', 'desktop'], ['app', 'desktop']].map(([variant, device]) => ({
+      name: `gap:sessions:terminal-row:${variant}`,
+      group: 'gaps',
+      device,
+      timeout: 60_000,
+      async run(t) {
+        const st = sessionsState()
+        const lp = livePane()
+        st.panes.push(lp)
+        // the reattach lands on the v2 terminal, which tries its socket (refused by the fence)
+        t.allowSockets.push(new RegExp(`/ws/terminal\\?s=${lp.name}&`))
+        const app = variant === 'app'
+        const page = await t.page({ scripts: app ? [tauriStub({ hostname: 'thor' })] : device === 'desktop' ? [CAPTURE_OPEN] : [] })
+        sessionsBackend(page, st)
+        page.onWrite((w) => {
+          if (w.method !== 'POST' || w.path !== `/api/terminal/sessions/${lp.name}/kill`) return undefined
+          st.panes = st.panes.filter((p) => p.name !== lp.name)
+          // its Claude ends with the pane, so the board's next read has the session closed
+          for (const s of st.board.sessions) if (s.sessionId === BOARD_IDS.live) Object.assign(s, { live: false, activity: 'closed', onDesk: false })
+          return ok({ killed: true })
+        })
+        const live = row(BOARD_IDS.live)
+        const up = async () => {
+          await page.goto('/m/ai/sessions')
+          await boardUp(page)
+          await page.waitFor(() => document.querySelector('section[data-g="terms"] .vc-term') && document.querySelector('section[data-g="live"] .vc-item'), { timeout: 12_000, message: 'the panes and the Live group did not render' })
+          await sleep(900)
+        }
+        await up()
+        await t.shot(page, 'board')
+        const seen = () => page.eval(() => {
+          const root = document.querySelector('.vl-page[data-active]') ?? document
+          const titles = (sel) => [...root.querySelectorAll(sel)].map((e) => e.textContent.trim())
+          return {
+            everywhere: titles('.vc-row-title').filter((x) => x === 'E2E live session').length,
+            terms: titles('section[data-g="terms"] .vc-term .vc-row-title'),
+            termsN: root.querySelector('section[data-g="terms"] .vc-ghead-n')?.textContent.trim() ?? '',
+            stopAll: [...root.querySelectorAll('.vc-ghead-act[data-tone="acc2"]')].map((e) => e.textContent.trim()).join('|'),
+          }
+        })
+        const s0 = await seen()
+        t.check(s0.everywhere === 1, `"E2E live session" shows ${s0.everywhere} times, want once (its Live row)`)
+        t.check(s0.terms.join(',') === 'E2E shell,E2E pane' && s0.termsN === '2', `Open terminals lists ${s0.terms.join(', ')} (${s0.termsN}), want only the two panes no live row has`)
+        t.check(s0.stopAll === 'Stop all 3', `Stop all reads "${s0.stopAll}", want "Stop all 3" (the live row and the two panes; its pane counts with it)`)
+        await page.waitFor((r) => !!document.querySelector(`section[data-g="live"] ${r}[data-term="vk-e2e00000b3"] .vc-term-go`), { args: [live], message: 'the live row does not carry its terminal' })
+        const geo = await page.eval((r) => {
+          const box = (el) => { const b = el?.getBoundingClientRect(); return b ? { l: b.left, r: b.right, t: b.top, b: b.bottom, w: b.width, h: b.height } : null }
+          const item = document.querySelector(r)
+          const pick = (sel) => item.querySelector(sel)
+          return {
+            panel: box(item.closest('section')),
+            line: box(pick('.vc-iline')),
+            title: box(pick('.vc-row-title')),
+            go: box(pick('.vc-term-go')),
+            x: box(pick('.vc-term-x')),
+            pop: box(pick('.vc-term-pop')),
+            popLabel: pick('.vc-term-pop')?.getAttribute('aria-label') ?? null,
+            hoverWindow: !!item.querySelector('.vc-hact[aria-label="New window"]'),
+            fine: matchMedia('(pointer: fine)').matches,
+            wide: document.documentElement.scrollWidth - window.innerWidth,
+          }
+        }, live)
+        t.check(geo.wide <= 0, `the page is ${geo.wide} px wider than the screen`)
+        t.check(geo.line && geo.panel && geo.line.l >= geo.panel.l - 0.5 && geo.line.r <= geo.panel.r + 0.5, `the row runs out of its panel: ${JSON.stringify({ line: geo.line, panel: geo.panel })}`)
+        for (const [k, b] of [['terminal', geo.go], ['close', geo.x]]) {
+          t.check(b && b.w >= 40 && b.h >= 44 && b.r <= geo.line.r + 0.5, `the row's ${k} button is ${JSON.stringify(b)}, want at least 40x44 inside the row`)
+        }
+        t.check(geo.title && geo.title.w >= 80 && geo.title.r <= geo.go.l, `the title has ${geo.title?.w} px beside the buttons`)
+        if (app || (device === 'desktop' && geo.fine)) {
+          t.check(geo.popLabel === 'Open E2E live session in a new window', `the row's pop-out is ${geo.popLabel}, want its terminal's`)
+          t.check(!geo.hoverWindow, 'the hover bar repeats New window beside the row\'s own pop-out')
+          await t.step('the pop-out opens its pane by name', async () => {
+            await page.tap(`${live} .vc-term-pop`)
+            if (app) {
+              await page.waitFor(() => (window.__tauriWindows?.created ?? []).length > 0, { message: 'the pop-out made no app window' })
+              const c = (await page.eval(() => window.__tauriWindows)).created[0]
+              t.check(c.label === `session-${lp.name}` && c.url === `/m/w/term/${lp.name}` && c.title === 'E2E live session · Valkyrie', `the pop-out made ${JSON.stringify(c)}`)
+            } else {
+              await page.waitFor(() => (window.__opens ?? []).length > 0, { message: 'the pop-out did not open a window' })
+              const o = await page.eval(() => window.__opens[0])
+              t.check(o.url === `/m/w/term/${lp.name}` && o.name === `valkyrie-session-${lp.name}`, `the pop-out opened ${JSON.stringify(o)}`)
+            }
+          })
+        } else {
+          t.check(!geo.pop, 'a screen with no windows shows the pop-out')
+          if (device === 'desktop') t.note('this browser reports no fine pointer, so no pop-out here; the app variant checks it')
+        }
+        await t.step('the terminal button reattaches by the pane\'s name', async () => {
+          await page.tap(`${live} .vc-term-go`)
+          await page.waitPath(`/m/ai/term/${lp.name}`, 8000)
+          t.check(!(await page.blockedNav()).length, 'reattach headed for the classic terminal')
+        })
+        t.check(!page.writes.length, `opening sent ${page.writes.length} write(s)`)
+        await up()
+        await t.step('two taps close it and the row leaves Live', async () => {
+          await page.tap(`${live} .vc-term-x[aria-label="Close E2E live session"]`)
+          await page.waitFor((r) => /Close\?/.test(document.querySelector(`${r} .vc-term-x[data-armed]`)?.textContent ?? ''), { args: [live], message: 'the first tap did not arm Close' })
+          t.check(!page.writes.length, 'the first tap on Close already closed the pane')
+          await t.shot(page, 'armed')
+          await page.tap(`${live} .vc-term-x[aria-label="Close E2E live session now"]`)
+          const w = await waitW(page, 1)
+          t.check(w.path === `/api/terminal/sessions/${lp.name}/kill`, `Close sent ${w.method} ${w.path}`)
+          await page.waitToast(/Closed "E2E live session"/)
+          await page.waitFor((r) => {
+            const el = document.querySelector(r)
+            return el && !el.closest('section[data-g="live"]') && !el.hasAttribute('data-term') && el.closest('section[data-g="recent"]')
+          }, { args: [live], timeout: 8000, message: 'the closed session stayed under Live or kept its terminal' })
+          await sleep(600)
+          const s1 = await seen()
+          t.check(s1.everywhere === 1, `after the close "E2E live session" shows ${s1.everywhere} times, want once (Recent)`)
+          t.check(s1.terms.join(',') === 'E2E shell,E2E pane', `after the close Open terminals lists ${s1.terms.join(', ')}`)
+          await t.shot(page, 'closed')
+          await sleep(300)
+          t.check(page.writes.length === 1, `the close sent ${page.writes.length} writes, want the one kill`)
+        })
+      },
+    })),
     {
       name: 'gap:sessions:stop-all',
       group: 'gaps',

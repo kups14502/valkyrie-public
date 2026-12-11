@@ -7,8 +7,12 @@ import App from './App.tsx'
 import { ErrorBoundary } from './components/ErrorBoundary.tsx'
 import { isTauri } from './lib/auth'
 import { installExternalLinks } from './lib/external'
+import { installCrashLog } from './lib/crashLog'
 import { classicToV2, getTabUi, resolveProfile, safeV2Path, tabWantsV2 } from './lib/deviceMode'
 import { isEmbedded } from './lib/embed'
+
+// errors outside React's tree (window error, unhandled rejection, a lazy chunk that will not load) go to odin
+installCrashLog()
 
 if (isTauri()) {
   // Mark the document so the custom-title-bar offset (--titlebar-h) applies.

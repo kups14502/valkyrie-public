@@ -1,10 +1,13 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react'
 import { copyText } from '../lib/clipboard'
+import { isChunkError, reportCrash } from '../lib/crashLog'
 
 // `compact` renders an inline card (keeps the surrounding shell/nav visible) —
 // used for the per-route boundary. Default is the full-screen crash page used
 // at the app root.
-type Props = { children: ReactNode; compact?: boolean }
+// `onBack` adds a Back button to the compact card: the one way out of a view
+// that crashed while its shell (and so the nav) is the thing that broke.
+type Props = { children: ReactNode; compact?: boolean; onBack?: () => void; backLabel?: string; label?: string }
 type State = { hasError: boolean; message?: string }
 
 // A phone cannot select text out of this card reliably, and a crash message
@@ -25,6 +28,12 @@ function CopyMessage({ message }: { message?: string }) {
   )
 }
 
+const BTN = { marginTop: '12px', padding: '8px 12px', minHeight: '38px', background: 'transparent', border: '1px solid rgba(255,95,114,0.35)', borderRadius: '6px', color: '#ffd3d9', fontSize: '11px', letterSpacing: '0.12em', textTransform: 'uppercase' } as const
+
+function ReloadButton() {
+  return <button type="button" onClick={() => window.location.reload()} style={BTN}>reload</button>
+}
+
 export class ErrorBoundary extends Component<Props, State> {
   state: State = { hasError: false }
 
@@ -33,7 +42,14 @@ export class ErrorBoundary extends Component<Props, State> {
   }
 
   componentDidCatch(error: Error, info: ErrorInfo) {
-    console.error('[valkyrie] render crash', error, info)
+    console.error(`[valkyrie] render crash${this.props.label ? ` in ${this.props.label}` : ''}`, error, info)
+    reportCrash({
+      kind: isChunkError(error) ? 'chunk' : 'render',
+      message: error ? `${error.name}: ${error.message}` : 'Unknown render error',
+      stack: error?.stack ?? null,
+      componentStack: info?.componentStack ?? null,
+      where: this.props.label ?? (this.props.compact ? 'page' : 'root'),
+    })
   }
 
   render() {
@@ -43,10 +59,22 @@ export class ErrorBoundary extends Component<Props, State> {
       if (this.props.compact) {
         return (
           <div style={{ margin: '24px auto', maxWidth: '840px', border: '1px solid rgba(255,95,114,0.35)', borderRadius: '12px', padding: '20px', background: 'rgba(20,10,16,0.92)', color: '#e6f1ff' }}>
-            <div style={{ fontSize: '11px', letterSpacing: '0.28em', textTransform: 'uppercase', color: '#ff8b98' }}>Page crashed</div>
-            <p style={{ marginTop: '10px', color: '#b9c7d8' }}>This page hit a client-side error. Switch tabs and back, or reload.</p>
+            <div style={{ fontSize: '11px', letterSpacing: '0.28em', textTransform: 'uppercase', color: '#ff8b98' }}>{this.props.label ? `${this.props.label} crashed` : 'Page crashed'}</div>
+            <p style={{ marginTop: '10px', color: '#b9c7d8' }}>{this.props.onBack ? 'This view hit a client-side error (sent to odin). Go back, or reload.' : 'This page hit a client-side error (sent to odin). Switch tabs and back, or reload.'}</p>
             <pre style={{ marginTop: '12px', whiteSpace: 'pre-wrap', color: '#ffd3d9' }}>{this.state.message}</pre>
-            <CopyMessage message={this.state.message} />
+            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+              {this.props.onBack && (
+                <button
+                  type="button"
+                  onClick={() => { this.setState({ hasError: false, message: undefined }); this.props.onBack?.() }}
+                  style={{ marginTop: '12px', padding: '8px 12px', minHeight: '38px', background: 'rgba(255,95,114,0.12)', border: '1px solid rgba(255,95,114,0.55)', borderRadius: '6px', color: '#ffd3d9', fontSize: '11px', letterSpacing: '0.12em', textTransform: 'uppercase' }}
+                >
+                  {this.props.backLabel ?? 'Back'}
+                </button>
+              )}
+              <ReloadButton />
+              <CopyMessage message={this.state.message} />
+            </div>
           </div>
         )
       }
@@ -55,9 +83,19 @@ export class ErrorBoundary extends Component<Props, State> {
           <div style={{ maxWidth: '840px', margin: '0 auto', border: '1px solid rgba(255,95,114,0.35)', borderRadius: '16px', padding: '24px', background: 'rgba(20,10,16,0.92)' }}>
             <div style={{ fontSize: '12px', letterSpacing: '0.28em', textTransform: 'uppercase', color: '#ff8b98' }}>Valkyrie Crash</div>
             <h1 style={{ marginTop: '12px', marginBottom: '12px', fontSize: '28px' }}>Frontend render failed</h1>
-            <p style={{ color: '#b9c7d8' }}>The dashboard hit a client-side error before it could render.</p>
+            <p style={{ color: '#b9c7d8' }}>The app hit a client-side error. It was sent to odin.</p>
             <pre style={{ marginTop: '16px', whiteSpace: 'pre-wrap', color: '#ffd3d9' }}>{this.state.message}</pre>
-            <CopyMessage message={this.state.message} />
+            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                onClick={() => { if (window.history.length > 1) { window.history.back(); window.setTimeout(() => window.location.reload(), 150) } else window.location.assign('/') }}
+                style={BTN}
+              >
+                back
+              </button>
+              <ReloadButton />
+              <CopyMessage message={this.state.message} />
+            </div>
           </div>
         </div>
       )

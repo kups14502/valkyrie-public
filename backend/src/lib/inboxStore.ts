@@ -282,10 +282,11 @@ export async function postInbox(input: InboxInput): Promise<InboxResult> {
       tag: input.pushTag || `inbox-${source}-${tag ?? id}`.slice(0, 60),
       url: input.pushUrl || `/m/inbox?item=${id}`,
     })
-    pushed = r.ok
+    // muted (push mode 'foryou', routes/push.ts): it stays in the app, silent; no fallback, no push-off note
+    pushed = r.ok && !r.muted
     pushDetail = r.detail
-    db.prepare('UPDATE inbox_items SET pushedAt = ?, pushDetail = ? WHERE id = ?').run(r.ok ? nowIso() : null, r.detail, id)
-    if (r.ok) clearPushOff()
+    db.prepare('UPDATE inbox_items SET pushedAt = ?, pushDetail = ? WHERE id = ?').run(pushed ? nowIso() : null, r.detail, id)
+    if (r.muted) { /* held back on purpose */ } else if (r.ok) clearPushOff()
     else if (r.detail === 'no subscriptions') notePushOff()
     // not awaited: the sender's request must not wait on Discord, or a slow send times the
     // sender out and it posts the same text to Discord a second time

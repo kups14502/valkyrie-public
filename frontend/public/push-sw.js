@@ -33,6 +33,8 @@ self.addEventListener('push', function (event) {
     badge: '/pwa-192.png',
     data: { url: data.url || '/sessions' },
   }
+  // an image (Raven's For you items): shown by Android and desktop Chrome, ignored where unsupported (iOS)
+  if (typeof data.image === 'string' && /^\/api\//.test(data.image)) options.image = data.image
 
   // iOS revokes push permission from a PWA that receives a push and shows
   // nothing, so this must always resolve to a visible notification.

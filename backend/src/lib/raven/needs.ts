@@ -4,6 +4,7 @@ import {
   AgentError, bump, currentSeq, getAgent, getMessage, listAgents, listTracked, nowIso, pendingProposals, proposalCards, trackerCounts, type Proposal,
 } from '../agentsStore.js'
 import { workConf } from '../workConfig.js'
+import { draftPartsOf, type DraftPart } from './draftBox.js'
 import { RAVEN_CHANNEL, RAVEN_NEED_KINDS, type RavenNeedKind, type RavenNeedSource } from './types.js'
 
 // Needs you: what waits on Brendon, one list beside Raven's thread (the Raven
@@ -47,7 +48,10 @@ type Row = {
 }
 
 export const NEED_TITLE_MAX = 160
-export const NEED_DETAIL_MAX = 1000
+/** A row's whole detail, a whole mail draft between DRAFT START and DRAFT END lines included (draftBox.ts) */
+export const NEED_DETAIL_MAX = 4000
+/** Raven's own words in a detail, outside any draft */
+export const NEED_PROSE_MAX = 1000
 const OPEN_MAX = 200
 const KEEP_DONE_MS = 7 * 86_400_000
 const TICKETS_LISTED = 15
@@ -348,24 +352,32 @@ export type NeedView = {
   tickets?: TicketLine[]
   doneAt?: string
   doneBy?: string
+  /** the detail as Raven's words and draft cards (draftBox.ts), only when it holds a draft */
+  parts?: DraftPart[]
+}
+
+/** The draft cards of a detail that holds one. */
+const partsOf = (detail: string | null | undefined, area: string) => {
+  const parts = draftPartsOf(detail, area)
+  return parts ? { parts } : {}
 }
 
 const ownView = (r: Row, now: number): NeedView => ({
   key: `r:${r.id}`, source: 'raven', id: r.id, title: r.title, ...(r.detail ? { detail: r.detail } : {}), area: r.area, areaLabel: areaLabel(r.area),
   kind: r.kind, at: r.createdAt, due: r.due, ...(r.due ? { dueState: dueState(r.due, now) } : {}), open: openOf(r.ref),
-  ...(r.doneAt ? { doneAt: r.doneAt, doneBy: r.doneBy ?? undefined } : {}),
+  ...(r.doneAt ? { doneAt: r.doneAt, doneBy: r.doneBy ?? undefined } : {}), ...partsOf(r.detail, r.area),
 })
 
 const autoView = (a: Auto, now: number): NeedView => ({
   key: a.key, source: 'auto', title: a.title, ...(a.detail ? { detail: a.detail } : {}), area: a.area, areaLabel: areaLabel(a.area), kind: a.kind,
   at: a.at ?? null, due: a.due ?? null, ...(a.due ? { dueState: dueState(a.due, now) } : {}), open: a.open ?? null,
-  ...(a.count !== undefined ? { count: a.count } : {}), ...(a.tickets ? { tickets: a.tickets } : {}),
+  ...(a.count !== undefined ? { count: a.count } : {}), ...(a.tickets ? { tickets: a.tickets } : {}), ...partsOf(a.detail, a.area),
 })
 
 const putAway = (r: Row, now: number): NeedView => ({
   key: r.key!, source: 'auto', title: r.title, ...(r.detail ? { detail: r.detail } : {}), area: r.area, areaLabel: areaLabel(r.area), kind: r.kind,
   at: r.createdAt, due: r.due, open: openOf(r.ref), ...(r.count !== null ? { count: r.count } : {}),
-  doneAt: r.doneAt ?? undefined, doneBy: r.doneBy ?? undefined, ...(r.due ? { dueState: dueState(r.due, now) } : {}),
+  doneAt: r.doneAt ?? undefined, doneBy: r.doneBy ?? undefined, ...(r.due ? { dueState: dueState(r.due, now) } : {}), ...partsOf(r.detail, r.area),
 })
 
 /**

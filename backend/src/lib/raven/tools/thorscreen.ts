@@ -1,4 +1,5 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import { saveImageBytes } from '../files.js'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { z } from 'zod'
 import { thorHands } from '../../../routes/hostLaunch.js'
@@ -54,7 +55,7 @@ export function registerThorScreenTools(server: McpServer, ctx: RavenToolCtx): v
   server.registerTool('thor_screen', {
     description: "A screenshot of thor's screen, as a picture. monitor: a monitor index (thor_windows lists them; without one, every monitor at once, "
       + 'small). window: a window id from thor_windows, to see just that window. The answer has a shot id: thor_click takes a point in this picture '
-      + 'with it. Use it when a session is stuck and its own screen (session_screen) does not say why, or to find a popup before dismissing it.',
+      + 'with it, and a file id: notify shows him the shot with images: [that id]. Use it when a session is stuck and its own screen (session_screen) does not say why, or to find a popup before dismissing it.',
     inputSchema: { monitor: z.number().int().min(0).max(8).optional(), window: z.number().int().optional() },
   }, async (a): Promise<CallToolResult> => {
     try {
@@ -77,10 +78,17 @@ export function registerThorScreenTools(server: McpServer, ctx: RavenToolCtx): v
       for (const [k, v] of shots) if (now - v.at > SHOT_KEEP_MS) shots.delete(k)
       shots.set(id, { x: Number(b.x), y: Number(b.y), w: Number(b.w), h: Number(b.h), imgW: Number(b.imgW), imgH: Number(b.imgH), at: now })
       ctx.acted()
+      // kept as a file too, so notify can show it to him (images: [its file id])
+      let file: string | undefined
+      try {
+        file = (await saveImageBytes(Buffer.from(b.jpeg as string, 'base64'), `thor-screen-${new Date(now).toISOString().slice(0, 19).replace(/[:T]/g, '-')}.jpg`, 'image/jpeg')).id
+      } catch (e) {
+        console.error('[thor-screen] keeping the shot:', (e as Error).message)
+      }
       return {
         content: [
           { type: 'image', data: b.jpeg as string, mimeType: 'image/jpeg' },
-          { type: 'text', text: JSON.stringify({ shot: id, picture: `${b.imgW}x${b.imgH}`, covers: `screen ${b.x},${b.y} ${b.w}x${b.h}` }) },
+          { type: 'text', text: JSON.stringify({ shot: id, picture: `${b.imgW}x${b.imgH}`, covers: `screen ${b.x},${b.y} ${b.w}x${b.h}`, ...(file ? { file } : {}) }) },
         ],
       }
     } catch (e) {

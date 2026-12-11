@@ -449,7 +449,7 @@ export class Page {
 
   /**
    * Mock a GET: `match` is a path string (exact, query ignored), a RegExp on the path, or fn(path, url).
-   * The handler answers { status, body, type? } (type: the content type, JSON by default; a string body goes as is).
+   * The handler answers { status, body, type? } (type: the content type, JSON by default; a string body goes as is, a Buffer as its bytes).
    */
   mock(match, handler) {
     this.mocks.unshift({ match, handler })
@@ -468,7 +468,8 @@ export class Page {
       requestId,
       responseCode: status,
       responseHeaders: [{ name: 'content-type', value: type }, { name: 'cache-control', value: 'no-store' }],
-      body: b64(typeof body === 'string' ? body : JSON.stringify(body ?? null)),
+      // a Buffer goes as its bytes (a real picture), as in onApiHost below
+      body: Buffer.isBuffer(body) ? body.toString('base64') : b64(typeof body === 'string' ? body : JSON.stringify(body ?? null)),
     }).catch(() => {})
     try {
       // the response stage is only ever asked for the modules in `patch`

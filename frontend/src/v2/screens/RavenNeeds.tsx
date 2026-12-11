@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { Check, ChevronRight } from 'lucide-react'
+import { Check, ChevronRight, Mail } from 'lucide-react'
 import { Press, toast } from '../kit/ui'
+import { DraftParts } from '../kit/DraftBox'
 import { ago, useTick } from '../kit/data'
 import { NEEDS_KEY, refreshRavenUnread } from '../kit/ravenStore'
 import { apiErrorText } from '../../lib/api'
@@ -71,6 +72,8 @@ export function NeedsList({ page, failed, onOpen, headId }: {
 function NeedRow({ n, now, onOpen, done = false }: { n: Need; now: number; onOpen: (path: string) => void; done?: boolean }) {
   const qc = useQueryClient()
   const [open, setOpen] = useState(false)
+  const [showDraft, setShowDraft] = useState(false)
+  const hasDraft = !!n.parts?.some((p) => p.kind === 'draft')
   const tone = done ? undefined : dueTone(n, now)
   const check = useMutation({
     mutationFn: () => (done ? needReopen(n.key) : needDone(n.key)),
@@ -144,6 +147,13 @@ function NeedRow({ n, now, onOpen, done = false }: { n: Need; now: number; onOpe
           <Check size={12} strokeWidth={2.4} aria-hidden />
         </Press>
       </div>
+      {hasDraft && (
+        <Press className="nd-draft-btn" aria-expanded={showDraft} onPress={() => setShowDraft((v) => !v)}>
+          <Mail size={12} strokeWidth={1.8} aria-hidden />
+          {showDraft ? 'Hide the draft' : 'Show the draft'}
+        </Press>
+      )}
+      {hasDraft && showDraft && n.parts && <DraftParts parts={n.parts} className="nd-draft" />}
       {tickets && open && (
         <ul className="nd-tickets" aria-label={`Tickets that need you in ${n.areaLabel}`}>
           {tickets.map((t) => (

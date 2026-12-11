@@ -1,5 +1,4 @@
 import { useState } from 'react'
-import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Check, Copy, Eye, File, FileText, Link as LinkIcon, Plus, Send, Trash2 } from 'lucide-react'
 import { apiErrorText } from '../../lib/api'
@@ -11,6 +10,7 @@ import {
 } from '../../lib/projectsApi'
 import { Dropdown } from '../Dropdown'
 import { Markdown, safeHref } from '../Markdown'
+import { AppLink } from '../AppLink'
 import { ArmButton } from './TabTools'
 import { BTN_ACCENT, BTN_GHOST, BTN_TEXT, FIELD, LABEL, Sheet } from './Sheet'
 
@@ -177,11 +177,7 @@ function FileRow({ projectId, file, term, onView }: {
           </button>
         )}
         {file.kind === 'url' && href && (
-          href.startsWith('/') ? (
-            <Link to={href} className={BTN_TEXT}>open</Link>
-          ) : (
-            <a href={href} target="_blank" rel="noopener noreferrer" className={BTN_TEXT}>open</a>
-          )
+          <AppLink safe={href} className={BTN_TEXT} none={BTN_TEXT}>open</AppLink>
         )}
         {(file.kind === 'doc' || file.kind === 'path') && file.hasContent && (
           <button type="button" onClick={() => onView(file)} className={BTN_TEXT}>

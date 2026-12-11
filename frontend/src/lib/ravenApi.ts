@@ -57,8 +57,38 @@ export type RavenSessionCopy = {
   more?: number
 }
 
+/** A draft Raven shows as a card of its own (backend lib/raven/draftBox.ts): header rows, the body, then the sign-off
+ * and his signature as the send path adds them, so he sees what the recipient gets. */
+export type DraftCard = {
+  heads: { label: string; value: string }[]
+  /** paragraphs; a single newline inside one is a line break */
+  paras: string[]
+  /** the sign-off the send path adds ('Thank you,'); null: the body has its own, or no signature */
+  closing: string | null
+  signature: { text: string; bold?: boolean; href?: string; gap?: boolean }[] | null
+}
+/** Raven's words and its drafts, in order. */
+export type DraftPart = { kind: 'text'; text: string } | { kind: 'draft'; draft: DraftCard }
+
 /** What a message carries beyond its text. Every field optional. */
+/** One item in Raven: For you (backend lib/raven/notify.ts). */
+export type ForYouMeta = {
+  notifyId: number
+  title: string
+  area: string
+  areaLabel: string
+  urgent?: boolean
+  /** what a tap opens: an app path or an https link */
+  open?: string | null
+  source: string
+  /** why a work item came here and not to his mail */
+  note?: string
+  /** the detail as Raven's words and draft cards, only when it holds a draft */
+  parts?: DraftPart[]
+}
+
 export type RavenMeta = {
+  forYou?: ForYouMeta
   tier?: RavenTier
   model?: string
   effort?: RavenEffort
@@ -207,7 +237,7 @@ export const waitMsgChange = async (since: number, signal: AbortSignal): Promise
   (await api.get<{ seq: number }>('/msg/changes', { params: { since }, signal, timeout: 40_000 })).data.seq
 
 /** The Messages badge: Raven's unread count is in `unread`, the rows on Needs you in `needs` (absent from an older backend). */
-export const fetchMsgCount = async (): Promise<{ unread: number; notify?: number; pending?: number; needs?: number }> =>
+export const fetchMsgCount = async (): Promise<{ unread: number; notify?: number; pending?: number; needs?: number; forYou?: number }> =>
   (await api.get('/msg/count')).data
 
 // ---------- Needs you (backend lib/raven/needs.ts) ----------
@@ -238,6 +268,8 @@ export type Need = {
   tickets?: NeedTicket[]
   doneAt?: string
   doneBy?: string
+  /** the detail as Raven's words and draft cards, only when it holds a draft */
+  parts?: DraftPart[]
 }
 /** What waits on him now, in order, and what was done in the last 7 days. */
 export type NeedsPage = { items: Need[]; done: Need[]; count: number }

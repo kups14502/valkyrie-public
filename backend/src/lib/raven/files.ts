@@ -1,6 +1,8 @@
 import { execFile } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { createWriteStream, existsSync, mkdirSync, openSync, readSync, closeSync, rmSync, statSync } from 'node:fs'
+import { createReadStream, createWriteStream, existsSync, mkdirSync, openSync, readSync, closeSync, realpathSync, rmSync, statSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
+import { Readable as ReadableStream } from 'node:stream'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { Transform, type Readable } from 'node:stream'
@@ -265,4 +267,59 @@ export async function attachmentContent(id: string): Promise<AttachmentContent |
   }
 
   return { kind: 'text', text: `${about}. This kind of file cannot be read here; only its name, type and size are known.` }
+}
+
+// ------------------------------------------------ images for notify ----
+// Raven's notify (lib/raven/notify.ts) carries images: a file he sent (its id), an image file on odin (a path), or a
+// screenshot thor_screen took (saved here, so it has an id too). Each becomes a stored file, so the For you DM shows
+// it the way his own attachments show, and the work mail gets a downscaled copy inline.
+
+const SEND_MAX_BYTES = 3 * 1024 * 1024
+const PATH_MAX_BYTES = 25 * 1024 * 1024
+const SENDABLE = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp'])
+const IMAGE_ID_RE = /^[a-f0-9]{24}$/
+
+/** An image from bytes (a screenshot), stored like an upload. */
+export async function saveImageBytes(buf: Buffer, name: string, mime: string): Promise<RavenFile> {
+  if (!looksLikeImage(buf.subarray(0, 16))) throw new RavenFileError(400, `${name} is not an image`)
+  return saveRavenFile(ReadableStream.from([buf]), { name, mime })
+}
+
+/** An image file on odin, under his home or /tmp, copied into the stored files. Anything that is not an image is refused. */
+export async function saveImageFromPath(p: string): Promise<RavenFile> {
+  if (!path.isAbsolute(p)) throw new RavenFileError(400, `${p}: give an absolute path on odin`)
+  let real: string
+  try {
+    real = realpathSync(p)
+  } catch {
+    throw new RavenFileError(404, `${p}: no such file on odin`)
+  }
+  const home = homedir()
+  const allowed = [home, '/tmp', tmpdir()].some((d) => real === d || real.startsWith(`${d}${path.sep}`))
+  // never a folder where keys and sign-ins live, image or not
+  if (!allowed || /[\\/]\.(ssh|gnupg|password-store|aws|kube|config[\\/](?!valkyrie[\\/]))/.test(real)) {
+    throw new RavenFileError(403, `${p}: only image files under the home folder or /tmp`)
+  }
+  const st = statSync(real)
+  if (!st.isFile()) throw new RavenFileError(400, `${p} is not a file`)
+  if (st.size > PATH_MAX_BYTES) throw new RavenFileError(413, `${p} is over 25 MB`)
+  if (!looksLikeImage(head(real, 16))) throw new RavenFileError(400, `${p} is not an image`)
+  return saveRavenFile(createReadStream(real), { name: path.basename(real) })
+}
+
+/** A stored image as a mail or a push can carry it: at most 1600 px and 3 MB, JPEG when it had to shrink. null: not possible. */
+export async function sendableImage(id: string): Promise<{ name: string; mime: string; data: Buffer } | null> {
+  if (!IMAGE_ID_RE.test(id)) return null
+  const got = getRavenFile(id)
+  if (!got || !got.file.mime.startsWith('image/')) return null
+  const { file, path: p } = got
+  if (SENDABLE.has(file.mime) && file.size <= SEND_MAX_BYTES) {
+    const dims = imageSize(head(p, 256 * 1024))
+    if (dims && dims.w <= IMAGE_MAX_PX && dims.h <= IMAGE_MAX_PX) return { name: file.name, mime: file.mime, data: await readFile(p) }
+  }
+  const view = await viewImage(p, file.id)
+  if (!view) return null
+  const data = await readFile(view)
+  if (data.length > SEND_MAX_BYTES) return null
+  return { name: file.name.replace(/\.[^.]+$/, '') + '.jpg', mime: 'image/jpeg', data }
 }

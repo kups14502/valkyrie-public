@@ -175,14 +175,18 @@ export default function Messages({ active }: ScreenProps) {
   // /m/messages address waits for the shell to move it to /m/raven (with its query), so the two rewrites never race.
   const compose = params.get('compose') === '1'
   const oldAddress = /^\/m\/messages(\/|$)/.test(useLocation().pathname)
+  // ?needs=1 (a "For you" item about a Needs you row) opens Needs you: the sheet, or the docked column already shows it
+  const needsParam = params.get('needs') === '1'
+  if (needsParam && active && !docked && !showNeeds) setShowNeeds(true)
   useEffect(() => {
-    if (!active || oldAddress || (!compose && !params.has('c'))) return
+    if (!active || oldAddress || (!compose && !needsParam && !params.has('c'))) return
     if (compose) ta.current?.focus({ preventScroll: true })
     const p = new URLSearchParams(params)
     p.delete('compose')
     p.delete('c')
+    p.delete('needs')
     setParams(p, { replace: true })
-  }, [active, oldAddress, compose, params, setParams])
+  }, [active, oldAddress, compose, needsParam, params, setParams])
 
   // Ctrl+Shift+Space and the palette's "Message Raven" here: the box below, not the quick sheet
   useIntent('raven:compose', () => ta.current?.focus(), active)

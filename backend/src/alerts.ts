@@ -75,7 +75,7 @@ async function alert(a: {
       source: a.source, level: a.level, title: a.title, body: a.body, tag: a.tag, url: a.url,
       push: a.push ?? true, pushTag: a.tag, pushUrl: a.pushUrl,
     })
-    if (!r.pushed && r.pushDetail) console.error('[alerts] push failed', { title: a.title, detail: r.pushDetail })
+    if (!r.pushed && r.pushDetail && !r.pushDetail.startsWith('muted')) console.error('[alerts] push failed', { title: a.title, detail: r.pushDetail })
   } catch (err) {
     console.error('[alerts] inbox post failed', { title: a.title, err: (err as Error).message })
   }

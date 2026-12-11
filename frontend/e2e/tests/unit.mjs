@@ -25,6 +25,12 @@
 //            the plain text the copy buttons put on the clipboard (no marks,
 //            a link's address only where its words differ, a quote with no
 //            "> ", a code block exactly).
+//   routes   e2e/routes-unit.mjs: src/lib/appRoutes.ts, every in-app link
+//            and navigate target has a page (the classic table in App.tsx,
+//            each target written in the frontend, each page address the
+//            backend sends, and the rule components/AppLink follows for an
+//            address someone else wrote: a Raven photo opens the file, never
+//            a page, the black page of 2026-12-10).
 //
 // The backend half of the lights (routes/lights.ts, the engine that holds each
 // bulb to its target) is backend/scripts/lightsEngine.test.mts, run on odin.
@@ -129,6 +135,20 @@ export function unitTests() {
         t.note(`md-plain-unit: ${pass} passed, ${fail} failed`)
         t.check(code === 0, `e2e/md-plain-unit.mjs exited ${code}`)
         t.check(fail === 0 && pass >= 9, `md-plain-unit: ${pass} passed, ${fail} failed`)
+        for (const line of out.split(/\r?\n/).filter((l) => /^\s*✖/.test(l)).slice(0, 8)) t.check(false, line.trim())
+      },
+    },
+    {
+      name: 'unit:routes',
+      group: 'unit',
+      timeout: 60_000,
+      async run(t) {
+        const { code, out } = await runNode(resolve(HERE, '..', 'routes-unit.mjs'), 50_000)
+        const pass = Number(/ℹ pass (\d+)/.exec(out)?.[1] ?? NaN)
+        const fail = Number(/ℹ fail (\d+)/.exec(out)?.[1] ?? NaN)
+        t.note(`routes-unit: ${pass} passed, ${fail} failed`)
+        t.check(code === 0, `e2e/routes-unit.mjs exited ${code}`)
+        t.check(fail === 0 && pass >= 8, `routes-unit: ${pass} passed, ${fail} failed`)
         for (const line of out.split(/\r?\n/).filter((l) => /^\s*✖/.test(l)).slice(0, 8)) t.check(false, line.trim())
       },
     },

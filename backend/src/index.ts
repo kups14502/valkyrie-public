@@ -45,9 +45,12 @@ import msgRoute from './routes/msg.js'
 import agentMcpRoute from './routes/agentMcp.js'
 import ravenRoute, { RAVEN_TRANSCRIBE_PATH, RAVEN_UPLOAD_PATH } from './routes/raven.js'
 import ravenMcpRoute from './routes/ravenMcp.js'
+import clientCrashRoute from './routes/clientCrash.js'
 import { startAlerts } from './alerts.js'
 import { startAccountSwitch } from './lib/accountSwitch.js'
 import { startBrief } from './lib/brief.js'
+import { startTaskReminders } from './lib/taskReminders.js'
+import { forYouReminder } from './lib/raven/notify.js'
 import { startAgents } from './lib/agents.js'
 import { startRaven } from './lib/raven/run.js'
 import { setNeedFeeds } from './lib/raven/needs.js'
@@ -176,6 +179,7 @@ app.use('/api', msgRoute)
 app.use('/api', agentMcpRoute)
 app.use('/api', ravenRoute)
 app.use('/api', ravenMcpRoute)
+app.use('/api', clientCrashRoute)
 // every feature's own routes, behind requireAuth like the ones above
 for (const f of FEATURES) if (f.router) app.use('/api', f.router)
 
@@ -247,6 +251,9 @@ server.listen(PORT, BIND, () => {
   // the morning brief at 7:30 New York time, and any capture a restart left half filed
   startBrief()
   resumeCaptures()
+  // a task with a due time pushes to his devices when it comes due
+  // a timed task coming due goes to Raven: For you, the one DM that reaches the phone (lib/raven/notify.ts)
+  startTaskReminders(forYouReminder)
   // the work agents and what they watch (Valkyrie Messages); AGENTS_OFF=1 keeps both idle
   if (process.env.AGENTS_OFF !== '1') {
     startAgents()

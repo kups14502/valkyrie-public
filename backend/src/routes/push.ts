@@ -42,7 +42,33 @@ const db = openDb('push', `
     lastError TEXT,
     failCount INTEGER NOT NULL DEFAULT 0
   );
+  CREATE TABLE IF NOT EXISTS push_kv (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  );
 `)
+
+// What reaches the phone (Brendon, 2026-12-11: "I need all my notifications on Valkyrie on my phone to just be those
+// separate DMs"). 'foryou': only Raven's "For you" DM (lib/raven/notify.ts) and the Settings test push go out; every
+// other push (the Raven thread, agents, inbox alerts, sessions, task reminders, projects) stays in the app, silent.
+// 'all': every push goes out, as before. Read on every push, so a change needs no restart:
+//   sqlite3 backend/data/push.sqlite "INSERT OR REPLACE INTO push_kv VALUES ('mode','all')"
+export type PushMode = 'foryou' | 'all'
+export const PUSH_MODES: PushMode[] = ['foryou', 'all']
+
+export function pushMode(): PushMode {
+  try {
+    const r = db.prepare("SELECT value FROM push_kv WHERE key = 'mode'").get() as { value: string } | undefined
+    return r?.value === 'all' ? 'all' : 'foryou'
+  } catch {
+    return 'foryou'
+  }
+}
+
+export function setPushMode(mode: PushMode): PushMode {
+  db.prepare("INSERT INTO push_kv (key, value) VALUES ('mode', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(mode)
+  return pushMode()
+}
 
 const VAPID_PUBLIC = process.env.VAPID_PUBLIC_KEY || ''
 const VAPID_PRIVATE = process.env.VAPID_PRIVATE_KEY || ''
@@ -87,15 +113,27 @@ export type PushPayload = {
   tag?: string
   /** Where a tap lands, as an app-relative path. */
   url?: string
+  /** an app path to an image the notification shows where the platform shows one (not iOS) */
+  image?: string
+  /** Raven's "For you" DM: the one push that still goes out in the 'foryou' mode */
+  forYou?: boolean
+  /** the Settings test: always goes out */
+  test?: boolean
 }
 
-export type PushResult = { ok: boolean; sent: number; failed: number; removed: number; detail: string }
+/** muted: the 'foryou' mode held it back on purpose (ok, nothing sent): not a failure, never a reason to fall back. */
+export type PushResult = { ok: boolean; sent: number; failed: number; removed: number; detail: string; muted?: boolean }
+
+export const MUTED_DETAIL = 'muted: only Raven: For you reaches the phone (Settings > Notifications)'
 
 /**
  * Deliver to every stored subscription. Never throws: a notification failing
  * must not fail the thing that asked for it.
  */
 export async function pushToAll(payload: PushPayload): Promise<PushResult> {
+  if (!payload.forYou && !payload.test && pushMode() === 'foryou') {
+    return { ok: true, sent: 0, failed: 0, removed: 0, detail: MUTED_DETAIL, muted: true }
+  }
   if (!configured) return { ok: false, sent: 0, failed: 0, removed: 0, detail: 'VAPID keys not configured' }
   const subs = listSubs()
   if (subs.length === 0) return { ok: false, sent: 0, failed: 0, removed: 0, detail: 'no subscriptions' }
@@ -105,6 +143,7 @@ export async function pushToAll(payload: PushPayload): Promise<PushResult> {
     body: payload.body,
     tag: payload.tag || 'valkyrie',
     url: payload.url || '/sessions',
+    ...(payload.image && /^\/api\/[\w/.-]+$/.test(payload.image) ? { image: payload.image } : {}),
   })
 
   let sent = 0, failed = 0, removed = 0
@@ -152,6 +191,7 @@ export async function pushToAll(payload: PushPayload): Promise<PushResult> {
 router.get('/push/status', (_req, res) => {
   res.json({
     configured,
+    mode: pushMode(),
     publicKey: configured ? VAPID_PUBLIC : '',
     subscriptions: listSubs().map(publicSub),
   })
@@ -199,12 +239,21 @@ router.post('/push/unsubscribe', (req, res) => {
   res.json({ ok: removed > 0, removed, subscriptions: listSubs().map(publicSub) })
 })
 
+// 'foryou' (only Raven's For you DM buzzes the phone) or 'all' (every push, as before)
+router.post('/push/mode', (req, res) => {
+  const mode = String((req.body ?? {}).mode ?? '')
+  if (!PUSH_MODES.includes(mode as PushMode)) return res.status(400).json({ error: 'mode is foryou or all' })
+  console.log(`[push] mode set to ${mode}`)
+  res.json({ ok: true, mode: setPushMode(mode as PushMode) })
+})
+
 router.post('/push/test', async (_req, res) => {
   const r = await pushToAll({
     title: 'Valkyrie',
     body: 'Test notification. Push is working.',
     tag: 'valkyrie-test',
     url: '/settings',
+    test: true,
   })
   res.status(r.ok ? 200 : 502).json(r)
 })

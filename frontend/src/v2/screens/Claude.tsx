@@ -5,7 +5,7 @@ import {
 import { createPortal, flushSync } from 'react-dom'
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { useLocation, useNavigate } from 'react-router-dom'
-import { ChevronDown, PanelRightOpen, SquareArrowOutUpRight, type LucideIcon } from 'lucide-react'
+import { ChevronDown, PanelRightOpen, SquareArrowOutUpRight, SquareTerminal, type LucideIcon } from 'lucide-react'
 import { useIntent, useShell, type ScreenProps } from '../kit/shell'
 import { Bar, Press, Segmented, cx, toast } from '../kit/ui'
 import { Icon, StateIcon, hostIcon, isIconName, type IconName, type IconTone } from '../kit/icons'
@@ -57,7 +57,9 @@ import './claude.css'
 // inside Valkyrie first, the screens as second ways in.
 //
 // Sessions also carries the classic board's tools: every open tmux pane (Open
-// terminals: reattach by its own name, close with two taps), Stop all (two
+// terminals: reattach by its own name, close with two taps; a pane running a
+// live session sits on that session's row instead, with the same buttons, so
+// each session shows once), Stop all (two
 // taps, panes first, then sessions, one at a time), a long press to pick many
 // rows for Mark done or Undo, Recent grouped by area in the classic board's
 // order (each group folds, the folds are remembered), the done list folded
@@ -136,7 +138,7 @@ function areaItems(values: string[], order: readonly string[], areaName: (a: str
 // ---------- small helpers ----------
 
 // Line icons kit/icons.tsx does not carry, drawn in its look (tone classes, stroke by size).
-const XICONS = { popout: SquareArrowOutUpRight, fold: ChevronDown, here: PanelRightOpen } satisfies Record<string, LucideIcon>
+const XICONS = { popout: SquareArrowOutUpRight, fold: ChevronDown, here: PanelRightOpen, term: SquareTerminal } satisfies Record<string, LucideIcon>
 type XIconName = keyof typeof XICONS
 type AnyIconName = IconName | XIconName
 
@@ -252,7 +254,7 @@ const httpStatus = (e: unknown): number | null => (e as { response?: { status?: 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 
 /** What a row is waiting on while its write is in flight. */
-type Busy = 'open' | 'stop' | 'done'
+type Busy = 'open' | 'stop' | 'close' | 'done'
 
 /**
  * Where "open" and "new" can put a session from this device. Inside Valkyrie
@@ -282,6 +284,29 @@ async function freshPanes(qc: QueryClient): Promise<TermSession[]> {
     return await qc.fetchQuery({ queryKey: TERMS_KEY, queryFn: fetchTermSessions, staleTime: 5_000 })
   } catch {
     return qc.getQueryData<TermSession[]>(TERMS_KEY) ?? []
+  }
+}
+
+/**
+ * Closes one pane by its own name: its Claude ends, the conversation stays
+ * resumable. A dead or missing pane (404) is closed too. It leaves the cached
+ * list at once; true when it is gone.
+ */
+async function closePane(qc: QueryClient, t: TermSession, label: string): Promise<boolean> {
+  const drop = () => qc.setQueryData<TermSession[]>(TERMS_KEY, (old) => old?.filter((x) => x.name !== t.name))
+  try {
+    await killTermSession(t.name)
+    drop()
+    toast(`Closed "${label}"`)
+    return true
+  } catch (e) {
+    if (httpStatus(e) !== 404) {
+      toast(`Could not close "${label}": ${errText(e)}`, { ms: 5000 })
+      return false
+    }
+    drop()
+    toast(`Closed "${label}": it had already ended`)
+    return true
   }
 }
 
@@ -693,14 +718,16 @@ export default function Claude({ active, sub, setSub }: ScreenProps) {
   const qc = useQueryClient()
   const where = useWhere()
   const panes = useQuery({ queryKey: TERMS_KEY, queryFn: fetchTermSessions, refetchInterval: active ? 15_000 : false })
-  const paneOf = useMemo(() => {
-    const m = new Map<string, string>()
+  // each session's pane (running it, not ended); the last one listed wins
+  const paneRec = useMemo(() => {
+    const m = new Map<string, TermSession>()
     for (const t of panes.data ?? []) {
       const id = paneSid(t)
-      if (id && !t.dead) m.set(id, t.name)
+      if (id && !t.dead) m.set(id, t)
     }
-    return (id: string) => m.get(id) ?? null
+    return m
   }, [panes.data])
+  const paneOf = useCallback((id: string) => paneRec.get(id)?.name ?? null, [paneRec])
 
   // Every session: the in-memory index of the whole board once this page load
   // has fetched it (done ones too, no 40-row cap), the persisted 40 newest open
@@ -717,6 +744,21 @@ export default function Claude({ active, sub, setSub }: ScreenProps) {
     return sessions.data?.map((s): Row => ({ ...s, done: dispo.get(s.id) ?? false }))
   }, [index.ready, index.byId, sessions.data, dispo])
   const hasBoard = source !== undefined
+
+  // A pane running a live session sits on that session's row (Live or
+  // Asking), so the session shows once; Open terminals keeps every other pane.
+  // Judged on the board before a stop's override, so a pane being stopped
+  // does not jump back under Open terminals while its stop runs.
+  const rowTerms = useMemo(() => {
+    const m = new Map<string, TermSession>()
+    for (const s of source ?? []) {
+      const t = isLive(s) ? paneRec.get(s.id) : undefined
+      if (t) m.set(s.id, t)
+    }
+    return m
+  }, [source, paneRec])
+  const onRows = useMemo(() => new Set([...rowTerms.values()].map((t) => t.name)), [rowTerms])
+  const ownTerms = useMemo(() => (panes.data ?? []).filter((t) => !onRows.has(t.name)), [panes.data, onRows])
 
   // the board with stops that have not reached it yet
   const board = useMemo(() => (source ?? [])
@@ -986,13 +1028,36 @@ export default function Claude({ active, sub, setSub }: ScreenProps) {
       })
   }
 
+  // A live row's own terminal, closed from the row (two taps there). Its
+  // Claude ends with the pane, so the row leaves Live at once, as after a
+  // stop, until the board agrees or a minute passes.
+  const closeTerm = (s: Row, t: TermSession) => {
+    if (busyRef.current.has(s.id)) return
+    setOpenRow(null)
+    setExpRow(null)
+    setRowBusy([s.id], 'close')
+    void closePane(qc, t, s.title || termLabel(t, titles))
+      .then((closed) => {
+        if (!closed) return
+        captureFlip()
+        setStopped((m) => new Map(m).set(s.id, Date.now()))
+      })
+      .finally(() => {
+        setRowBusy([s.id], null)
+        refreshBoard()
+        void qc.invalidateQueries({ queryKey: TERMS_KEY })
+      })
+  }
+
   // Stop all, the classic board's sweep: the in-page panes first (closing one
   // ends its Claude, so the session sweep behind it meets a harmless 404),
   // then the sessions, ONE AT A TIME: an elevated stop goes through thor's
   // single kill-request file, so two in flight would drop one. A 404 is not a
   // failure: the lists are polls, so something that already exited still shows.
   const stopAll = async (rows: Row[], terms: TermSession[]) => {
-    const total = rows.length + terms.length
+    // a pane on its session's row is one thing on the screen with that row: closed first, counted once
+    const counted = (t: TermSession) => !onRows.has(t.name)
+    const total = rows.length + terms.filter(counted).length
     if (sweeping.current || !total) return
     sweeping.current = true
     setStopArmed(false)
@@ -1015,7 +1080,7 @@ export default function Claude({ active, sub, setSub }: ScreenProps) {
           error ??= e
         }
       }
-      step()
+      if (counted(t)) step()
     }
     for (const s of rows) {
       if (busyRef.current.has(s.id)) {
@@ -1310,8 +1375,8 @@ export default function Claude({ active, sub, setSub }: ScreenProps) {
 
   // Stop all covers what the list shows for this area: its running rows, and
   // the live panes (every one under All; under an area, the panes running one
-  // of that area's sessions). Closing a pane and its own row counts twice on
-  // purpose: they are two things on the screen, and the second is a no-op 404.
+  // of that area's sessions). A pane on its session's row counts once, with
+  // the row; one under Open terminals is a thing of its own.
   const livePanes = useMemo(() => (panes.data ?? []).filter((t) => !t.dead), [panes.data])
   const stopRows = useMemo(() => [...layout.asking, ...layout.live], [layout])
   const stopPanes = useMemo(
@@ -1322,7 +1387,7 @@ export default function Claude({ active, sub, setSub }: ScreenProps) {
     [livePanes, shownArea, lookup],
   )
   const stopAllVM: StopAllVM = {
-    n: stopRows.length + stopPanes.length,
+    n: stopRows.length + stopPanes.filter((t) => !onRows.has(t.name)).length,
     armed: stopArmed,
     sweep,
     disabled: recover !== null,
@@ -1340,6 +1405,7 @@ export default function Claude({ active, sub, setSub }: ScreenProps) {
     rowEls: rowEls.current,
     busy,
     paneOf,
+    termOf: (id) => rowTerms.get(id) ?? null,
     where,
     picked,
     onPick: pickToggle,
@@ -1351,6 +1417,9 @@ export default function Claude({ active, sub, setSub }: ScreenProps) {
     onDone: (s) => markDone([s]),
     onUndo: (s) => putBack([s]),
     onStop: stop,
+    onTermOpen: (t) => navigate(termTo(t.name)),
+    onTermWindow: (s, t) => openDetached({ kind: 'session', name: t.name, title: s.title || termLabel(t, titles) }),
+    onTermClose: closeTerm,
   }
 
   // desktop shows a third column beside Projects: the project opened here (the
@@ -1442,7 +1511,7 @@ export default function Claude({ active, sub, setSub }: ScreenProps) {
                   onMoreResults={() => setResultsMax((m) => m + RESULTS_STEP)}
                   area={shownArea}
                   ctx={rowCtx}
-                  terms={panes.data ?? []}
+                  terms={ownTerms}
                   titles={titles}
                   stopAll={stopAllVM}
                   folded={folded}
@@ -2078,6 +2147,8 @@ type RowCtx = {
   rowEls: Map<string, HTMLElement>
   busy: ReadonlyMap<string, Busy>
   paneOf: (id: string) => string | null
+  /** a live row's own pane, shown on the row (not under Open terminals) */
+  termOf: (id: string) => TermSession | null
   where: Where
   /** select mode: the picked ids; null when not picking */
   picked: ReadonlySet<string> | null
@@ -2094,6 +2165,10 @@ type RowCtx = {
   onDone: (s: Row) => void
   onUndo: (s: Row) => void
   onStop: (s: Row) => void
+  /** the row's pane: back into it, in its own window (where windows exist), closed */
+  onTermOpen: (t: TermSession) => void
+  onTermWindow: (s: Row, t: TermSession) => void
+  onTermClose: (s: Row, t: TermSession) => void
 }
 
 /** Stop all on a group header: armed by the first tap, fired by the second. */
@@ -2129,7 +2204,7 @@ function SessionBoard({
   onMoreResults: () => void
   area: string
   ctx: RowCtx
-  /** every tmux pane (the ['term','sessions'] list) */
+  /** the tmux panes (the ['term','sessions'] list) not shown on a live session's row */
   terms: TermSession[]
   titles: Map<string, string>
   stopAll: StopAllVM
@@ -2340,7 +2415,8 @@ const TERMS_SHOWN = 10
 
 /**
  * Every tmux pane on odin (Claude on thor, Claude on odin, shells, new
- * sessions the board has not picked up yet), oldest first so a busy one never
+ * sessions the board has not picked up yet) but the ones on a live session's
+ * row (RowTerm), oldest first so a busy one never
  * jumps under a finger. A tap reattaches by that pane's own name; where
  * windows exist a second button opens it in its own window; the X closes it
  * with two taps, which ends its Claude and leaves the conversation resumable.
@@ -2374,16 +2450,8 @@ function OpenTerminals({ list, titles, now, hostLabel, k0, stopAll, open, onFold
   const close = async (t: TermSession, label: string) => {
     setArmed(null)
     setClosing(t.name)
-    const drop = () => qc.setQueryData<TermSession[]>(TERMS_KEY, (old) => old?.filter((x) => x.name !== t.name))
     try {
-      await killTermSession(t.name)
-      drop()
-      toast(`Closed "${label}"`)
-    } catch (e) {
-      if (httpStatus(e) === 404) {
-        drop()
-        toast(`Closed "${label}": it had already ended`)
-      } else toast(`Could not close "${label}": ${errText(e)}`, { ms: 5000 })
+      await closePane(qc, t, label)
     } finally {
       setClosing(null)
       onClosed()
@@ -2465,7 +2533,7 @@ type OpenState = { label: string; hint: string; can: boolean; busy: boolean }
 function openState(s: SessionVM, pane: string | null, busy: Busy | undefined, hostLabel: (id: string) => string): OpenState {
   const home = hostLabel(HOME_HOST)
   if (busy === 'open') return { label: 'Opening', hint: 'Opening', can: false, busy: true }
-  if (busy) return { label: 'Open', hint: busy === 'stop' ? 'Stopping' : 'Saving', can: false, busy: false }
+  if (busy) return { label: 'Open', hint: busy === 'stop' ? 'Stopping' : busy === 'close' ? 'Closing' : 'Saving', can: false, busy: false }
   if (pane) return { label: 'Reattach', hint: 'Go to the terminal already running this session', can: true, busy: false }
   if (s.live) return { label: `Running on ${hostLabel(s.host)}`, hint: `Running on ${hostLabel(s.host)}'s screen. Stop it to open it here.`, can: false, busy: false }
   if (s.host !== HOME_HOST) return { label: `Open on ${hostLabel(s.host)}`, hint: `Open a terminal on ${hostLabel(s.host)}, where this session lives`, can: true, busy: false }
@@ -2490,6 +2558,9 @@ function SessionItem({ s, i, ctx, noArea = false }: { s: Row; i: number; ctx: Ro
   const picked = ctx.picked?.has(s.id) ?? false
   const expanded = !selecting && ctx.expRow === s.id
   const pane = ctx.paneOf(s.id)
+  // a live row's own terminal: its buttons sit on the row, in Open terminals' place
+  const term = liveRow ? ctx.termOf(s.id) : null
+  const termPop = !!term && ctx.where.windows
   const finish: RowAction = s.done
     ? { id: 'undo', label: 'Undo', icon: 'undo', tone: 'fg', run: () => ctx.onUndo(s), disabled: locked }
     : { id: 'done', label: 'Done', icon: 'done', tone: 'fg', run: () => ctx.onDone(s), disabled: locked }
@@ -2506,10 +2577,46 @@ function SessionItem({ s, i, ctx, noArea = false }: { s: Row; i: number; ctx: Ro
   const pop = ctx.where.windows && !locked && (!!pane || free)
   const hoverExtra: RowAction[] = []
   // bare: with On screen and Done beside it, a labeled New window pushed the bar over the row's middle, where a click opens the strip
-  if (pop) hoverExtra.push({ id: 'window', label: 'New window', icon: 'popout', tone: 'fg', run: () => ctx.onWindow(s), bare: free || moves })
+  if (pop && !termPop) hoverExtra.push({ id: 'window', label: 'New window', icon: 'popout', tone: 'fg', run: () => ctx.onWindow(s), bare: free || moves })
   // a terminal on the screen in front of him, one click from the row like Recover desk, not only in the tapped strip
   if (free && !locked && ctx.where.remote) hoverExtra.push({ id: 'local', label: 'On this screen', icon: 'mimir', tone: 'fg', run: () => ctx.onLocal(s) })
   else if ((free || moves) && !locked && !ctx.where.remote) hoverExtra.push({ id: 'screen', label: 'On screen', icon: hostIcon(HOME_HOST), tone: 'fg', run: () => ctx.onScreen(s) })
+  const row = (
+    <SwipeRow
+      i={i}
+      open={!selecting && ctx.openRow === s.id}
+      setOpen={(o) => ctx.setOpenRow(o ? s.id : null)}
+      actions={actions}
+      onFull={() => ctx.onDone(s)}
+      onTap={() => (selecting ? ctx.onPick(s.id) : ctx.onToggle(s.id))}
+      onLong={() => (selecting ? ctx.onPick(s.id) : ctx.onPickStart(s.id))}
+      hoverExtra={hoverExtra}
+      selecting={selecting}
+      picked={picked}
+      expanded={expanded}
+    >
+      {selecting ? <PickBox on={picked} /> : <StateIcon a={s.activity} />}
+      <span className="vc-row-main">
+        <span className="vc-row-title" data-closed={!liveRow || undefined} data-a={s.activity}>{s.title || '(untitled)'}</span>
+        <span className="vc-row-sub">
+          <Icon name={hostIcon(s.host)} size={12} tone={liveRow ? 'dim' : 'faint'} title={ctx.hostLabel(s.host)} />
+          <span>{s.project || 'no folder'}{s.host !== HOME_HOST ? ` · ${ctx.hostLabel(s.host)}` : ''}</span>
+        </span>
+      </span>
+      <span className="vc-row-meta">
+        <span className="vc-ago" data-a={s.activity}>{s.last ? ago(s.last, ctx.now) : '--'}</span>
+        {busy === 'stop' || busy === 'open' || busy === 'close' ? (
+          <span className="vc-state" data-a="closed">{busy === 'stop' ? 'stopping' : busy === 'close' ? 'closing' : 'opening'}</span>
+        ) : liveRow ? (
+          <span className="vc-state" data-a={s.activity}>{STATE_WORD[s.activity]}{s.done ? ' · done' : ''}</span>
+        ) : s.done ? (
+          <span className="vc-area" data-done>done</span>
+        ) : ctx.showArea && !noArea && s.area ? (
+          <span className="vc-area">{areaName(s.area)}</span>
+        ) : null}
+      </span>
+    </SwipeRow>
+  )
   return (
     <div
       className="vc-item"
@@ -2518,41 +2625,21 @@ function SessionItem({ s, i, ctx, noArea = false }: { s: Row; i: number; ctx: Ro
       data-exp={expanded || undefined}
       data-done={s.done || undefined}
       data-picked={picked || undefined}
+      data-term={term ? term.name : undefined}
     >
-      <SwipeRow
-        i={i}
-        open={!selecting && ctx.openRow === s.id}
-        setOpen={(o) => ctx.setOpenRow(o ? s.id : null)}
-        actions={actions}
-        onFull={() => ctx.onDone(s)}
-        onTap={() => (selecting ? ctx.onPick(s.id) : ctx.onToggle(s.id))}
-        onLong={() => (selecting ? ctx.onPick(s.id) : ctx.onPickStart(s.id))}
-        hoverExtra={hoverExtra}
-        selecting={selecting}
-        picked={picked}
-        expanded={expanded}
-      >
-        {selecting ? <PickBox on={picked} /> : <StateIcon a={s.activity} />}
-        <span className="vc-row-main">
-          <span className="vc-row-title" data-closed={!liveRow || undefined} data-a={s.activity}>{s.title || '(untitled)'}</span>
-          <span className="vc-row-sub">
-            <Icon name={hostIcon(s.host)} size={12} tone={liveRow ? 'dim' : 'faint'} title={ctx.hostLabel(s.host)} />
-            <span>{s.project || 'no folder'}{s.host !== HOME_HOST ? ` · ${ctx.hostLabel(s.host)}` : ''}</span>
-          </span>
-        </span>
-        <span className="vc-row-meta">
-          <span className="vc-ago" data-a={s.activity}>{s.last ? ago(s.last, ctx.now) : '--'}</span>
-          {busy === 'stop' || busy === 'open' ? (
-            <span className="vc-state" data-a="closed">{busy === 'stop' ? 'stopping' : 'opening'}</span>
-          ) : liveRow ? (
-            <span className="vc-state" data-a={s.activity}>{STATE_WORD[s.activity]}{s.done ? ' · done' : ''}</span>
-          ) : s.done ? (
-            <span className="vc-area" data-done>done</span>
-          ) : ctx.showArea && !noArea && s.area ? (
-            <span className="vc-area">{areaName(s.area)}</span>
-          ) : null}
-        </span>
-      </SwipeRow>
+      {term ? (
+        <div className="vc-iline">
+          {row}
+          <RowTerm
+            label={s.title || '(untitled)'}
+            host={ctx.hostLabel(term.host)}
+            locked={locked || selecting}
+            onOpen={() => ctx.onTermOpen(term)}
+            onWindow={termPop ? () => ctx.onTermWindow(s, term) : undefined}
+            onClose={() => ctx.onTermClose(s, term)}
+          />
+        </div>
+      ) : row}
       {expanded && (
         <RowStrip
           s={s}
@@ -2573,6 +2660,60 @@ function SessionItem({ s, i, ctx, noArea = false }: { s: Row; i: number; ctx: Ro
         />
       )}
     </div>
+  )
+}
+
+/**
+ * A live row's own terminal (the pane running that session), in place of a
+ * second row under Open terminals: the terminal button goes back into it, the
+ * pop-out opens it in its own window where windows exist, and the X closes it
+ * with two taps (its Claude ends; the conversation stays resumable).
+ */
+function RowTerm({ label, host, locked, onOpen, onWindow, onClose }: {
+  label: string
+  /** the pane's host, by name */
+  host: string
+  locked: boolean
+  onOpen: () => void
+  onWindow?: () => void
+  onClose: () => void
+}) {
+  const [tapped, setArmed] = useState(false)
+  useEffect(() => {
+    if (!tapped) return
+    const t = setTimeout(() => setArmed(false), ARM_MS)
+    return () => clearTimeout(t)
+  }, [tapped])
+  // a row busy with something else (or being picked) is never one tap from closing
+  const armed = tapped && !locked
+  return (
+    <>
+      {onWindow && (
+        <Press className="vc-term-pop" disabled={locked} aria-label={`Open ${label} in a new window`} title="Open its terminal in a new window" onPress={onWindow}>
+          <AnyIcon name="popout" size={15} tone="dim" />
+        </Press>
+      )}
+      <Press className="vc-term-go" disabled={locked} aria-label={`Reattach to ${label}`} title={`Reattach to its terminal on ${host}`} onPress={onOpen}>
+        <AnyIcon name="term" size={16} tone="fg" />
+        <span className="vc-iact-l">Terminal</span>
+      </Press>
+      <Press
+        className="vc-term-x"
+        data-armed={armed || undefined}
+        disabled={locked}
+        aria-label={armed ? `Close ${label} now` : `Close ${label}`}
+        title={armed ? 'Tap again to close it' : 'Close this terminal. Its Claude ends; the conversation stays resumable.'}
+        onPress={() => {
+          if (armed) {
+            setArmed(false)
+            onClose()
+          } else setArmed(true)
+        }}
+      >
+        <Icon name="stop" size={15} tone={armed ? 'acc2' : 'dim'} />
+        {armed && <span>Close?</span>}
+      </Press>
+    </>
   )
 }
 
@@ -3354,7 +3495,7 @@ function ProjectDetail({ p, index, lookup, now, hostLabel, acts, onArchived, onW
     const mine = busy === l.id
     const open = exp === l.id
     const done = !!row?.done
-    const word = mine ? 'working on it' : actBusy === 'stop' ? 'stopping' : actBusy === 'done' ? 'saving' : liveRow ? STATE_WORD[a] : done ? 'done' : ''
+    const word = mine ? 'working on it' : actBusy === 'stop' ? 'stopping' : actBusy === 'close' ? 'closing' : actBusy === 'done' ? 'saving' : liveRow ? STATE_WORD[a] : done ? 'done' : ''
     return (
       <div key={l.id} className="vp-sitem" data-exp={open || undefined} data-done={(done && !liveRow) || undefined}>
         <div className="vp-sline">

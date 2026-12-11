@@ -30,6 +30,8 @@ process.env.VAPID_PUBLIC_KEY = keys.publicKey
 process.env.VAPID_PRIVATE_KEY = keys.privateKey
 
 const inbox = await import('../src/lib/inboxStore.ts')
+// this test is about every push going out: push mode 'all' (the default 'foryou' mutes inbox pushes; notifySmoke covers that)
+;(await import('../src/routes/push.ts')).setPushMode('all')
 
 let pass = 0, fail = 0
 const check = (name: string, ok: boolean, got?: unknown) => {

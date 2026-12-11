@@ -1,5 +1,4 @@
 import { useState } from 'react'
-import { Link } from 'react-router-dom'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Plus, X } from 'lucide-react'
 import { apiErrorText } from '../../lib/api'
@@ -8,6 +7,7 @@ import {
   type CustomTabProps, type LinkItem, type TabItemOp,
 } from '../../lib/projectsApi'
 import { safeHref } from '../Markdown'
+import { AppLink } from '../AppLink'
 import { BTN_ACCENT, FIELD } from './Sheet'
 import { TabTools } from './TabTools'
 
@@ -82,10 +82,8 @@ function LinksTabBody({ projectId, doc, tab }: CustomTabProps) {
               >
                 {!href ? (
                   <span className="block min-w-0 flex-1 py-1.5 text-[var(--color-text-dim)]" title={item.url}>{text}</span>
-                ) : href.startsWith('/') ? (
-                  <Link to={href} className={cls}>{text}</Link>
                 ) : (
-                  <a href={href} target="_blank" rel="noopener noreferrer" className={cls}>{text}</a>
+                  <AppLink safe={href} className={cls} none="block min-w-0 flex-1 py-1.5 text-[var(--color-text-dim)]">{text}</AppLink>
                 )}
                 <button
                   type="button"

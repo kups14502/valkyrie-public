@@ -11,6 +11,7 @@ import { franchiseConf, workConf } from './workConfig.js'
 import { featureAgent } from './featureAgents.js'
 import { kickThor, mailboxRead } from './thorMail.js'
 import { draftBody, isMissing } from './mailDraft.js'
+import { notifyMailResult } from './raven/notify.js'
 
 // Proposals: what an agent wants done in the outside world, waiting on
 // Brendon. Each one is approved by itself (approval of one email is never
@@ -507,6 +508,11 @@ export function declineAllProposals(opts: { agentId?: string; count: number; rea
 export function actionResult(actionId: number, ok: boolean, result: string): void {
   const a = finishAction(actionId, ok, result)
   if (!a) throw new AgentError(409, `action ${actionId} is not claimed`)
+  // a Raven notify mail to Brendon himself (lib/raven/notify.ts): no proposal behind it
+  if (a.proposalId === 0) {
+    void notifyMailResult(a.id, ok, result).catch((e: Error) => console.error('[raven-notify] mail result:', e.message))
+    return
+  }
   const p = getProposal(a.proposalId)
   if (!p) return
   if (!ok) {

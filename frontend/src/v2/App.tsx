@@ -26,6 +26,7 @@ import { SettingsScreen } from './screens/Settings'
 import { CalendarPage } from './screens/Calendar'
 import MealsPage from './screens/Meals'
 import InboxPage from './screens/Inbox'
+import ForYouPage from './screens/ForYou'
 import TasksPage from './screens/Tasks'
 import OpenDocPage from './screens/OpenDoc'
 import Messages from './screens/Messages'
@@ -232,6 +233,8 @@ export default function V2App() {
         <Route path="calendar" element={<CalendarPage />} />
         <Route path="meals" element={<MealsPage />} />
         <Route path="inbox" element={<InboxPage />} />
+        {/* Raven: For you, the second DM (what needs his reply, attention or eyes); the strip's bell opens it */}
+        <Route path="foryou" element={<ForYouPage />} />
         <Route path="tasks" element={<TasksPage />} />
         <Route path="open" element={<OpenDocPage />} />
         {FEATURE_ROUTES.map((r) => <Route key={r.path} path={r.path} element={r.element} />)}

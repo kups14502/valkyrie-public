@@ -16,7 +16,7 @@ import { clearToken, isTauri, setAuthSkipped } from '../../lib/auth'
 import { useBuildUpdate } from '../../lib/buildCheck'
 import { resolveProfile, setDeviceMode, useProfile, type DeviceMode } from '../../lib/deviceMode'
 import {
-  currentSubscriptionId, disablePush, enablePush, fetchPushStatus, forgetPushDevice, isStandalone, pushBlockedReason, sendPushTest,
+  currentSubscriptionId, disablePush, enablePush, fetchPushStatus, forgetPushDevice, isStandalone, pushBlockedReason, sendPushTest, setPushMode, type PushMode,
 } from '../../lib/push'
 import { Hero, useHeroId, type HeroId } from '../kit/hero'
 import { classicPages } from '../../features/apply'
@@ -348,7 +348,7 @@ type PushDevice = {
   lastError: string | null
   failing: boolean
 }
-type PushVM = { configured: boolean; devices: PushDevice[] }
+type PushVM = { configured: boolean; devices: PushDevice[]; mode?: PushMode }
 
 const ms = (iso: string | null | undefined): number | null => (iso && Number.isFinite(Date.parse(iso)) ? Date.parse(iso) : null)
 
@@ -358,6 +358,7 @@ function usePush() {
     if (!d || typeof d !== 'object' || !Array.isArray(d.subscriptions)) throw new Error('push status: bad response')
     return {
       configured: d.configured === true,
+      ...(d.mode === 'foryou' || d.mode === 'all' ? { mode: d.mode } : {}),
       devices: d.subscriptions.map((s) => ({
         id: typeof s.id === 'string' ? s.id : '',
         label: s.label || s.service || 'Device',
@@ -818,6 +819,22 @@ function DeviceRows({ i }: { i: number }) {
     }
   }
 
+  // what reaches the phone: only Raven: For you, or every alert (backend routes/push.ts push mode)
+  const [modeBusy, setModeBusy] = useState(false)
+  const switchMode = async (mode: PushMode) => {
+    if (modeBusy) return
+    setModeBusy(true)
+    try {
+      await setPushMode(mode)
+      toast(mode === 'foryou' ? 'Only Raven: For you buzzes now' : 'Every alert buzzes now')
+    } catch (e) {
+      toast(`Not changed: ${why(e)}`)
+    } finally {
+      setModeBusy(false)
+      void qc.invalidateQueries({ queryKey: ['v2', 'push'] })
+    }
+  }
+
   const now = Date.now()
   const p = push.data
   const lastOk = p ? Math.max(0, ...p.devices.map((d) => d.lastOk ?? 0)) : 0
@@ -855,6 +872,20 @@ function DeviceRows({ i }: { i: number }) {
           {sending ? 'Sending' : 'Send test'}
         </Press>
       </div>
+      {p?.mode && (
+        <div className="st-row st-row-in">
+          <Icon name="raven" size={15} tone={p.mode === 'foryou' ? 'fg' : 'dim'} glow={p.mode === 'foryou'} className="st-row-icon" />
+          <span className="st-row-label">Buzzes for</span>
+          <span className="st-row-value vl-ellipsis" title="The rest stays in the app, silent">
+            {p.mode === 'foryou' ? 'Raven: For you only' : 'Every alert'}
+          </span>
+          <Press className="vl-link vl-hit st-row-act" disabled={modeBusy} aria-busy={modeBusy || undefined}
+            title={p.mode === 'foryou' ? 'Let every alert buzz again (the Raven thread, agents, inbox, sessions)' : 'Only Raven: For you buzzes; the rest stays in the app'}
+            onPress={() => void switchMode(p.mode === 'foryou' ? 'all' : 'foryou')}>
+            {p.mode === 'foryou' ? 'All alerts' : 'For you only'}
+          </Press>
+        </div>
+      )}
       {/* this device on or off; a plain button, so the permission prompt runs inside the click */}
       <div className="st-row st-row-in">
         <Icon name={DEVICE_ICON[profile.resolved]} size={15} tone={here ? 'fg' : 'dim'} glow={here} className="st-row-icon" />

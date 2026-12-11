@@ -8,7 +8,8 @@ import {
   animateSpring, getMotionSetting, isReducedMotion, setMotionSetting, useMotionSetting, usePager, type MotionSetting,
 } from './motion'
 import { useHosts, useInboxCount, useTick, type HostVM, type MediaVM } from './data'
-import { Search } from 'lucide-react'
+import { BellRing, Search } from 'lucide-react'
+import { useRavenUnread } from './ravenStore'
 import { DotFloor, Glyph, Press, ToastHost, cx, openPalette, paletteOpen, toast, type DotFloorHandle, type ToastOptions } from './ui'
 import { Icon, hostIcon, iconKey, isIconName, type IconRef } from './icons'
 import { musicImg, type MusicTrack } from '../../lib/api'
@@ -16,6 +17,7 @@ import { isTauri, isTauriMobile } from '../../lib/auth'
 import * as libPlayer from '../../lib/player'
 import { WindowControls } from '../../components/TauriTitleBar'
 import { UpdateAlarm } from '../../components/UpdateAlarm'
+import { ErrorBoundary } from '../../components/ErrorBoundary'
 
 // The Valkyrie shell. The header: a tiny status strip (host icons, the AI 5h
 // window, clock, the Settings gear), the primary text tabs under it, a
@@ -357,6 +359,7 @@ export function StatusStrip({ center, onSettings, settingsOpen = false }: {
         <span className="vl-strip-date"><span className="vl-strip-wd">{weekday} </span>{date}</span>
         <b>·</b>
         <span className="vl-strip-time">{time}</span>
+        {onSettings && <ForYouButton />}
         {onSettings && <InboxButton />}
         {onSettings && (
           <Press className="vl-strip-search" aria-label="Search" title="Search: jump anywhere (Ctrl+K)" aria-haspopup="dialog" onPress={openPalette}>
@@ -408,6 +411,33 @@ function InboxButton() {
       onPress={() => { if (!here) navigate(`${BASE}/inbox`, { state: { v2Back: true } }) }}
     >
       <Icon name="inbox" size={14} tone={alerts ? 'hot' : unread || here ? 'fg' : 'dim'} glow={unread > 0 || here} />
+      {unread > 0 && <span className="vl-strip-inbox-n">{unread > 99 ? '99+' : unread}</span>}
+    </Press>
+  )
+}
+
+/**
+ * Raven: For you (/m/foryou, screens/ForYou.tsx): Raven's second DM, what needs his reply, attention or eyes, and the
+ * one thing that buzzes his phone. A bell and its unread count on every screen, hot while anything is unread.
+ */
+function ForYouButton() {
+  const count = useRavenUnread()
+  const navigate = useNavigate()
+  const { pathname } = useLocation()
+  const unread = count.data?.forYou ?? 0
+  const here = pathname.startsWith(`${BASE}/foryou`)
+  const label = unread ? `Raven: For you, ${unread} new` : 'Raven: For you'
+  return (
+    <Press
+      className="vl-strip-inbox vl-strip-foryou"
+      data-on={here || undefined}
+      data-unread={unread || undefined}
+      data-alert={unread || undefined}
+      aria-label={label}
+      title={label}
+      onPress={() => { if (!here) navigate(`${BASE}/foryou`, { state: { v2Back: true } }) }}
+    >
+      <Icon name={BellRing} size={14} tone={unread ? 'hot' : here ? 'fg' : 'dim'} glow={unread > 0 || here} />
       {unread > 0 && <span className="vl-strip-inbox-n">{unread > 99 ? '99+' : unread}</span>}
     </Press>
   )
@@ -761,7 +791,11 @@ const Page = memo(function Page({ def, active, sub, go, index, register }: {
       inert={!active}
       aria-hidden={!active}
     >
-      <C active={active} sub={sub} setSub={setSub} />
+      {/* one tab's crash stays in its page: the strip and the tabs stay up, with the error and a way back
+          (keyed by sub-tab, so moving to another sub-tab or tab tries the page again) */}
+      <ErrorBoundary compact key={sub} label={def.label} onBack={() => (window.history.length > 1 ? window.history.back() : go('dashboard'))}>
+        <C active={active} sub={sub} setSub={setSub} />
+      </ErrorBoundary>
     </div>
   )
 })
@@ -1081,7 +1115,12 @@ export function V2Shell({ screens, initial, backdrop, settings: SettingsScreen, 
           <StatusStrip center={centerText} onSettings={SettingsScreen ? toggleSettings : undefined} settingsOpen={settingsOpen} />
           {settingsOpen
             ? <SettingsBar back={def.label} onBack={closeSettings} />
-            : <Nav screens={screens} activeId={activeId} sub={sub} go={go} />}
+            : (
+              // the tab row: a crash here keeps the strip and says why (sent to odin)
+              <ErrorBoundary compact label="Tabs" onBack={() => window.location.reload()} backLabel="Reload">
+                <Nav screens={screens} activeId={activeId} sub={sub} go={go} />
+              </ErrorBoundary>
+            )}
         </header>
         <div className="vl-mid">
           <Rail
@@ -1091,6 +1130,8 @@ export function V2Shell({ screens, initial, backdrop, settings: SettingsScreen, 
             label={def.label}
           />
           <div className="vl-pager" ref={pagerRef}>
+            {/* everything under the tabs: the pages each have their own boundary (Page), this catches the rest */}
+            <ErrorBoundary compact label="Screen" onBack={() => go('dashboard')}>
             {screens.map((s, i) => (
               <Page
                 key={s.id}
@@ -1102,6 +1143,7 @@ export function V2Shell({ screens, initial, backdrop, settings: SettingsScreen, 
                 register={register}
               />
             ))}
+            </ErrorBoundary>
           </div>
           {settingsOpen && SettingsScreen && (
             <section className="vl-set vl-build-on" aria-label="Settings">

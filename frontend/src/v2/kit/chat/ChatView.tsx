@@ -4,7 +4,6 @@ import {
 } from 'react'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { Link } from 'react-router-dom'
 import {
   ArrowDown, Bot, Brain, Check, ChevronDown, CircleAlert, CircleDot, ClipboardList, Copy, FilePen, FilePlus, FileText,
   Globe, Info, ListChecks, MessageCircleQuestion, Plug, Search, Sparkles, Square, SquareTerminal, Wrench,
@@ -13,6 +12,7 @@ import {
 import type { TranscriptEntry, TranscriptTodo } from '../../../lib/api'
 import type { TermConnState } from '../../../lib/termSession'
 import { safeHref } from '../../../components/Markdown'
+import { AppLink } from '../../../components/AppLink'
 import { copyText } from '../../../lib/clipboard'
 import { Press, cx, toast } from '../ui'
 import { StateGlyph } from '../termskin'
@@ -140,11 +140,11 @@ function buildRows(entries: TranscriptEntry[]): Row[] {
 
 // ---------- markdown ----------
 
-function MdLink({ href, children }: { href: string | undefined; children: ReactNode }) {
+/** image: the alt text when the link stands for a Markdown image. A same-origin path follows lib/appRoutes.ts linkTarget (components/AppLink), as in components/Markdown.tsx. */
+function MdLink({ href, image, children }: { href: string | undefined; image?: string; children: ReactNode }) {
   const safe = href ? safeHref(href) : null
   if (!safe) return <span className="vch-md-nolink">{children}</span>
-  if (safe.startsWith('/')) return <Link to={safe}>{children}</Link>
-  return <a href={safe} target="_blank" rel="noopener noreferrer">{children}</a>
+  return <AppLink safe={safe} none="vch-md-nolink" image={image}>{children}</AppLink>
 }
 
 type HastNode = { type?: string; value?: unknown; children?: HastNode[]; properties?: { className?: unknown } }
@@ -174,7 +174,7 @@ const MD_PLUGINS = [remarkGfm]
 const mdUrl = (u: string) => safeHref(u) ?? ''
 const MD: Components = {
   a: ({ href, children }) => <MdLink href={href}>{children}</MdLink>,
-  img: ({ src, alt }) => <MdLink href={typeof src === 'string' ? src : undefined}>{alt || 'image'}</MdLink>,
+  img: ({ src, alt }) => <MdLink href={typeof src === 'string' ? src : undefined} image={alt || 'image'}>{alt || 'image'}</MdLink>,
   pre: ({ node, children }) => <CodeBlock node={node as HastNode | undefined}>{children}</CodeBlock>,
   table: ({ children }) => <div className="vch-md-table"><table>{children}</table></div>,
 }

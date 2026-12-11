@@ -27,6 +27,8 @@ delete process.env.VAPID_PUBLIC_KEY
 delete process.env.VAPID_PRIVATE_KEY
 
 const { default: route } = await import('../src/routes/inbox.ts')
+// this test is about every push going out: push mode 'all' (the default 'foryou' mutes inbox pushes; notifySmoke covers that)
+;(await import('../src/routes/push.ts')).setPushMode('all')
 const app = express(); app.use(express.json()); app.use('/api', route)
 const srv = app.listen(0); const port = (srv.address() as any).port
 const base = `http://127.0.0.1:${port}/api`

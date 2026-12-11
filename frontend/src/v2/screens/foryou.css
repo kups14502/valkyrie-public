@@ -1,0 +1,41 @@
+/* Raven: For you (ForYou.tsx): one card an item, newest first */
+.fy-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 6px calc(16px + env(safe-area-inset-right)) 96px calc(16px + env(safe-area-inset-left));
+}
+.fy-day {
+  margin: 10px 2px 6px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--dim);
+}
+.fy-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--fg) 4%, transparent);
+  scroll-margin: 80px;
+}
+.fy-item[data-urgent] { border-color: var(--hot); }
+.fy-item[data-asked] { border-color: var(--line-strong); box-shadow: var(--glow); }
+.fy-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; }
+.fy-title { margin: 0; font-size: 15px; line-height: 21px; font-weight: 700; color: var(--fg); overflow-wrap: anywhere; }
+.fy-meta { display: inline-flex; align-items: baseline; gap: 8px; font-size: 11.5px; color: var(--dim); white-space: nowrap; }
+.fy-area { color: var(--text); }
+.fy-urgent { color: var(--hot); text-shadow: var(--hot-glow); }
+.fy-detail { color: var(--text); }
+.fy-note { margin: 0; font-size: 12px; line-height: 17px; color: var(--hot); }
+.fy-open { position: relative; margin-top: 8px; align-self: flex-start; font-size: 12.5px; font-weight: 700; color: var(--fg); padding: 4px 0; }
+.fy-empty { max-width: 560px; margin: 24px auto; padding: 0 8px; font-size: 13.5px; line-height: 20px; color: var(--text); }
+.fy-empty p { margin: 0 0 8px; }
+.fy-dim { color: var(--dim); }
+.fy-foot { margin: 8px 2px 0; font-size: 11.5px; text-align: center; }
