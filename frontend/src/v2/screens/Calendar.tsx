@@ -1732,6 +1732,13 @@ function Notch() {
  * with the caret under it), then the page. `scroll` makes the page one
  * scroller; without it the child fills the window and scrolls itself.
  */
+/** True when the app itself put a page behind this one (see PageFrame's back). */
+// eslint-disable-next-line react-refresh/only-export-components
+export function inAppBack(): boolean {
+  const st = window.history.state as { idx?: number; usr?: { v2Back?: boolean } } | null
+  return Boolean(st?.usr?.v2Back) || (typeof st?.idx === 'number' && st.idx > 0)
+}
+
 export function PageFrame({ id, title, icon, scroll = false, children }: {
   id: string
   title: string
@@ -1740,9 +1747,13 @@ export function PageFrame({ id, title, icon, scroll = false, children }: {
   children: ReactNode
 }) {
   const navigate = useNavigate()
+  // Back is the page he came from whenever the app has one behind this page: the router numbers its entries
+  // (idx, 0 for the one the app opened on), and a tab switch replaces, so idx > 0 is a page this app pushed.
+  // Only marking the way in (v2Back) left out every plain link: a document link in Raven's thread (/m/open)
+  // went back to the Dashboard, not the thread (2026-12-14). A link opened cold has none: the Dashboard.
+  const behind = inAppBack()
   const back = () => {
-    const st = window.history.state as { usr?: { v2Back?: boolean } } | null
-    if (st?.usr?.v2Back) navigate(-1)
+    if (inAppBack()) navigate(-1)
     else navigate('/m/dashboard', { replace: true })
   }
   useEffect(() => {
@@ -1754,9 +1765,9 @@ export function PageFrame({ id, title, icon, scroll = false, children }: {
       <header className="vl-head">
         <StatusStrip onSettings={() => navigate('/m/settings', { state: { v2Back: true } })} />
         <div className="vl-setbar" data-tauri-drag-region={desktopWindow() ? 'deep' : undefined}>
-          <Press className="vl-setbar-back" aria-label="Back to the Dashboard" onPress={back}>
+          <Press className="vl-setbar-back" aria-label={behind ? 'Back' : 'Back to the Dashboard'} onPress={back}>
             <Glyph name="left" size={11} />
-            <span>Dashboard</span>
+            <span>{behind ? 'Back' : 'Dashboard'}</span>
           </Press>
           <h1 className="vl-setbar-title">
             <SlotIcon icon={icon} size={14} lit />
@@ -1801,8 +1812,7 @@ export function CalendarPage() {
         init={init}
         enabled
         onClose={() => {
-          const st = window.history.state as { usr?: { v2Back?: boolean } } | null
-          if (st?.usr?.v2Back) navigate(-1)
+          if (inAppBack()) navigate(-1)
           else navigate('/m/dashboard', { replace: true })
         }}
         onPlace={onPlace}

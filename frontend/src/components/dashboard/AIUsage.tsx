@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { fetchAIUsage, type AIClientUsage } from '../../lib/api'
+import { fetchAIUsage, type AIClientUsage, type ChatGPTUsage } from '../../lib/api'
+import { chatgptStateWords, resetET, toChatGPTVM } from '../../v2/kit/data'
 import { copyText } from '../../lib/clipboard'
 import { clampPct, fmtResetAt, fmtResetExact, fmtTokens } from './format'
 import { Note, Section } from './Section'
@@ -29,18 +30,18 @@ const barColor = (p: number) => (clampPct(p) >= 85 ? 'var(--color-danger)' : '#D
 
 const GRID = 'grid grid-cols-[minmax(0,10rem)_minmax(0,1fr)_minmax(0,1fr)] items-center gap-x-5 @xl:grid-cols-[minmax(0,12rem)_minmax(0,1fr)_minmax(0,1fr)]'
 
-// One limit: the bar and its figure, the reset countdown under it.
-function Limit({ pct, resets }: { pct: number; resets: string | null }) {
+// One limit: the bar and its figure, the reset countdown under it (or a reset time given as text).
+function Limit({ pct, resets, resetText, dim }: { pct: number; resets: string | null; resetText?: string | null; dim?: boolean }) {
   const p = clampPct(pct)
   return (
-    <div className="min-w-0" title={fmtResetExact(resets)}>
+    <div className={`min-w-0 ${dim ? 'opacity-50' : ''}`} title={fmtResetExact(resets)}>
       <div className="flex items-center gap-2">
         <div className="h-1.5 min-w-0 flex-1 rounded-full bg-[var(--color-surface-2)]">
           <div className="h-full rounded-full transition-all duration-500" style={{ width: `${p}%`, backgroundColor: barColor(p) }} />
         </div>
         <span className={`w-9 shrink-0 text-right text-[12px] tabular-nums ${p >= 85 ? 'text-[var(--color-danger)]' : 'text-[var(--color-text)]'}`}>{p}%</span>
       </div>
-      <div className="truncate text-[11px] tabular-nums text-[var(--color-text-faint)]">{fmtResetAt(resets) ?? 'reset unknown'}</div>
+      <div className="truncate text-[11px] tabular-nums text-[var(--color-text-faint)]">{resetText !== undefined ? (resetText ?? 'reset unknown') : (fmtResetAt(resets) ?? 'reset unknown')}</div>
     </div>
   )
 }
@@ -74,6 +75,31 @@ function AccountRow({ client }: { client: AIClientUsage }) {
   )
 }
 
+// The ChatGPT subscription (the Codex sign-in): shown under the Claude accounts, never sorted in with them. Resets in
+// New York time. No numbers says why; old numbers are dimmed and tagged stale.
+function ChatGPTRow({ usage }: { usage: ChatGPTUsage }) {
+  const c = toChatGPTVM(usage)!
+  const words = chatgptStateWords(c)
+  const numbers = c.state === 'ok' || c.state === 'stale'
+  return (
+    <div title={c.note ?? undefined} className={`${GRID} border-t border-[var(--color-border)] py-1.5`}>
+      <div className="min-w-0">
+        <div className="truncate text-[13px] leading-tight text-[var(--color-text)]">{c.name}</div>
+        {c.email && <AccountEmail email={c.email} />}
+        {c.state === 'stale' && <div className="truncate text-[11px] text-[var(--color-warning)]">stale</div>}
+      </div>
+      {numbers ? (
+        <>
+          {c.five != null ? <Limit pct={c.five} resets={c.fiveResetsAt} resetText={resetET(c.fiveResetsAt)} dim={c.state === 'stale'} /> : c.noFive ? <span aria-hidden /> : <span className="text-[12px] text-[var(--color-text-faint)]">--</span>}
+          {c.week != null ? <Limit pct={c.week} resets={c.weekResetsAt} resetText={resetET(c.weekResetsAt)} dim={c.state === 'stale'} /> : <span className="text-[12px] text-[var(--color-text-faint)]">--</span>}
+        </>
+      ) : (
+        <div className="col-span-2 min-w-0 truncate text-[12px] text-[var(--color-warning)]">{c.note ?? words}</div>
+      )}
+    </div>
+  )
+}
+
 // Every AI account's quota, hottest first, so the one closest to a limit leads.
 export function AIUsage() {
   const aiUsage = useQuery({ queryKey: ['ai-usage'], queryFn: fetchAIUsage, refetchInterval: 60_000 })
@@ -96,6 +122,7 @@ export function AIUsage() {
             <span>week</span>
           </div>
           {sorted.map((client) => <AccountRow key={client.id} client={client} />)}
+          {aiUsage.data?.chatgpt && <ChatGPTRow usage={aiUsage.data.chatgpt} />}
         </div>
       )}
     </Section>

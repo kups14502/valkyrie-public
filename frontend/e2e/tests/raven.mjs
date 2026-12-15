@@ -56,6 +56,9 @@
 //   copy       a copy button on every line of Raven's side, none on his: the line as plain text, a code block and a
 //              quote each from its own corner button, inline code on a tap; Copied then back; hidden until hover or
 //              focus with a mouse, always there on touch; the textarea fallback on the phone (phone, ipad, desktop)
+//   copy-email an email address (bold, plain, italic in a list, a + address) and a phone number copy themselves on a
+//              tap with "Copied", opening nothing; a [words](mailto:) link stays a link; the For you DM too (phone,
+//              ipad, desktop)
 //   down       /api/raven not answering: one plain line, no crash
 
 import { sleep } from '../lib/cdp.mjs'
@@ -2141,6 +2144,13 @@ export function ravenTests() {
         await page.tap({ sel: '.vk-photo-img' }, { wait: 10_000 })
         await sleep(500)
         t.check(await shown(), 'a tap on the picture closed it')
+        if (!touch) {
+          // a click zooms in (raven:zoom); 0 brings it back whole, so the dark shows again
+          const z = await page.eval(() => document.querySelector('.vk-photo')?.dataset.zoomed)
+          t.check(z === '1', `a click on the picture did not zoom in (zoomed=${z})`)
+          await page.key('0')
+          await sleep(500)
+        }
         const dark = await page.eval(() => {
           const r = document.querySelector('.vk-photo').getBoundingClientRect()
           const p = { x: r.left + 8, y: r.bottom - 10 }
@@ -2178,6 +2188,202 @@ export function ravenTests() {
         const followed = await page.eval(() => window.__thumbFollowed)
         t.check(followed.length >= 4 && followed.every((f) => !f), `a tap on the thumbnail followed its link: ${JSON.stringify(followed)}`)
         await fits(t, page, `${ROUTE} photo closed @${device}`)
+      },
+    })
+  }
+
+  // Zoom in the viewer (kit/photo.tsx), on a message with three pictures: two attachments and a Markdown image. Touch:
+  // a pinch to 5x and more, one finger drags it, a double tap steps in and back out, a swipe left or right goes to the
+  // next picture, a swipe down closes it. Mouse: the wheel zooms toward the pointer, a drag moves it, a click zooms
+  // and a double click zooms back out, the arrow keys go between pictures, Escape closes. The picture is the file
+  // itself (the thumbnail's own address, "Open original" too), and the page under it never scrolls or zooms.
+  for (const device of ['phone', 'ipad', 'desktop']) {
+    tests.push({
+      name: `raven:zoom:${device}`,
+      group: 'raven',
+      device,
+      timeout: 300_000,
+      async run(t) {
+        const page = await t.page()
+        const st = ravenBackend(page)
+        const m = st.messages.find((x) => x.id === 106)
+        const at = m.meta.files[0].createdAt
+        m.meta.files = [...m.meta.files, { id: 'f3', name: 'screen.png', mime: 'image/png', size: 40960, createdAt: at }]
+        m.text = 'Here are the photo and the notes\n\n![contact sheet](/api/raven/files/f4)'
+        // a phone camera's photo with fine detail (a grid), a wide screenshot, a contact sheet
+        const grid = (w, h, bg, fg) => `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><defs><pattern id="g" width="40" height="40" patternUnits="userSpaceOnUse"><path d="M40 0H0V40" fill="none" stroke="${fg}" stroke-width="2"/><text x="6" y="26" font-size="14" fill="${fg}">ab</text></pattern></defs><rect width="${w}" height="${h}" fill="${bg}"/><rect width="${w}" height="${h}" fill="url(#g)"/><circle cx="${w / 2}" cy="${h / 2}" r="${Math.min(w, h) / 5}" fill="#fd0" opacity=".8"/></svg>`
+        page.mock('/api/raven/files/f1', () => ({ status: 200, body: grid(3024, 4032, '#0a3', '#fff'), type: 'image/svg+xml' }))
+        page.mock('/api/raven/files/f3', () => ({ status: 200, body: grid(2560, 1440, '#124', '#9cf'), type: 'image/svg+xml' }))
+        page.mock('/api/raven/files/f4', () => ({ status: 200, body: grid(2400, 1600, '#311', '#fc9'), type: 'image/svg+xml' }))
+        await page.goto(ROUTE)
+        await threadUp(page)
+        await until(page, () => [...document.querySelectorAll('.rv-msgs .rv-thumb img')].length >= 2 && [...document.querySelectorAll('.rv-msgs .rv-thumb img')].every((i) => i.complete), 'the thumbnails did not show')
+        const touch = device !== 'desktop'
+        const behind = () => page.eval(() => ({ y: window.scrollY, msgs: document.querySelector('.rv-msgs')?.scrollTop ?? 0, vv: window.visualViewport?.scale ?? 1 }))
+        let was
+        const state = () => page.eval(() => {
+          const root = document.querySelector('.vk-photo')
+          if (!root) return null
+          const img = root.querySelector('.vk-photo-img')
+          const tf = getComputedStyle(img).transform
+          const mx = tf && tf !== 'none' ? new DOMMatrix(tf) : new DOMMatrix()
+          const r = img.getBoundingClientRect()
+          return {
+            s: Math.round(mx.a * 100) / 100, tx: Math.round(mx.e), ty: Math.round(mx.f), zoomed: root.dataset.zoomed,
+            src: img.getAttribute('src'), done: img.complete && img.naturalWidth > 0, nw: img.naturalWidth, w: img.offsetWidth,
+            count: root.querySelector('.vk-photo-count')?.textContent ?? '', open: root.querySelector('.vk-photo-open')?.getAttribute('href'),
+            box: { l: r.left, t: r.top, w: r.width, h: r.height }, overflow: document.documentElement.style.overflow,
+          }
+        })
+        const settle = async () => { await sleep(450) }
+        const mid = async () => page.eval(() => { const r = document.querySelector('.vk-photo').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 } })
+
+        // open: the first picture, the original's own address, 1 of 3
+        const thumbSrc = await page.eval(() => document.querySelector('.rv-msgs .rv-thumb img').getAttribute('src'))
+        await page.tap({ sel: '.rv-msgs .rv-thumb' }, { wait: 40_000 })
+        await until(page, () => !!document.querySelector('.vk-photo .vk-photo-img')?.complete, 'the viewer did not open')
+        await settle()
+        // where the thread stands once it is open (the harness's tap scrolls the thumbnail to the middle first)
+        was = await behind()
+        let v = await state()
+        t.check(v.src === thumbSrc && /\/api\/raven\/files\/f1/.test(v.src), `the viewer shows ${v.src}, not the thumbnail's file ${thumbSrc}`)
+        t.check(v.open === v.src, `Open original goes to ${v.open}, not ${v.src}`)
+        t.check(v.nw === 3024, `the viewer's picture is ${v.nw} px wide, not the 3024 px original`)
+        t.check(v.count === '1 / 3', `the count reads "${v.count}", not "1 / 3" (two attachments and the Markdown picture)`)
+        t.check(v.s === 1 && v.zoomed === '', `it opened zoomed: ${JSON.stringify(v)}`)
+        t.check(v.overflow === 'hidden', `the page under it can still scroll (html overflow "${v.overflow}")`)
+
+        // zoom to at least 5x
+        const c = await mid()
+        if (touch) {
+          const two = (d) => [{ x: c.x - d, y: c.y, radiusX: 4, radiusY: 4, force: 1, id: 1 }, { x: c.x + d, y: c.y, radiusX: 4, radiusY: 4, force: 1, id: 2 }]
+          await page.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: two(20) })
+          for (let k = 1; k <= 16; k++) {
+            await sleep(25)
+            await page.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: two(20 + k * 10) })
+          }
+          await page.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+        } else {
+          // toward the pointer: the spot under it stays under it (on the middle line across: a portrait picture
+          // reaches the sides of a wide screen, and from there it covers the screen rather than leave a dark gap)
+          const p = { x: c.x, y: c.y - 80 }
+          const before = await state()
+          const fx = (p.x - before.box.l) / before.box.w
+          const fy = (p.y - before.box.t) / before.box.h
+          await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: p.x, y: p.y })
+          for (let k = 0; k < 12; k++) {
+            await page.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: p.x, y: p.y, deltaX: 0, deltaY: -120 })
+            await sleep(30)
+          }
+          await settle()
+          const after = await state()
+          const gx = (p.x - after.box.l) / after.box.w
+          const gy = (p.y - after.box.t) / after.box.h
+          t.check(Math.abs(gx - fx) < 0.01 && Math.abs(gy - fy) < 0.01, `the wheel did not zoom toward the pointer: (${fx.toFixed(3)}, ${fy.toFixed(3)}) moved to (${gx.toFixed(3)}, ${gy.toFixed(3)})`)
+        }
+        await settle()
+        v = await state()
+        t.check(v.s >= 5 && v.zoomed === '1', `${touch ? 'a pinch' : 'the wheel'} zoomed to ${v.s}x, not 5x or more`)
+        const b = await behind()
+        t.check(b.y === was.y && b.msgs === was.msgs && b.vv === 1, `the page under the viewer moved or zoomed: ${JSON.stringify({ was, now: b })}`)
+        await t.shot(page, 'zoomed')
+        if (t.env?.shots) await page.screenshot(`${t.env.shots}/raven_zoom_${device}-zoomed.png`)
+
+        // zoomed in, a drag moves the picture, and goes to no other picture
+        const z0 = v
+        await page.swipe(c.x, c.y, c.x - 120, c.y - 90, { steps: 10, ms: 300 })
+        await settle()
+        v = await state()
+        t.check(v.count === '1 / 3' && v.s === z0.s && (Math.abs(v.tx - z0.tx) > 60 || Math.abs(v.ty - z0.ty) > 40), `a drag zoomed in did not move the picture: ${JSON.stringify({ from: [z0.tx, z0.ty], to: [v.tx, v.ty], count: v.count })}`)
+        // a tap while zoomed closes nothing
+        await page.tap({ x: c.x, y: c.y })
+        await sleep(450)
+        t.check(!!(await state()), 'a tap on the zoomed picture closed it')
+
+        // back out, then in and out again: a double tap on touch, a click and a double click with the mouse
+        if (touch) {
+          await page.tap({ x: c.x, y: c.y })
+          await page.tap({ x: c.x, y: c.y })
+          await settle()
+          v = await state()
+          t.check(v.s === 1 && v.tx === 0 && v.ty === 0, `a double tap did not zoom back out: ${v.s}x at ${v.tx},${v.ty}`)
+          await sleep(400)
+          await page.tap({ x: c.x, y: c.y })
+          await page.tap({ x: c.x, y: c.y })
+          await settle()
+          v = await state()
+          t.check(v.s >= 2 && v.s <= 3, `a double tap zoomed to ${v.s}x, not 2.5x`)
+          await sleep(400)
+          await page.tap({ x: c.x, y: c.y })
+          await page.tap({ x: c.x, y: c.y })
+          await settle()
+          v = await state()
+          t.check(v.s === 1, `a second double tap left it at ${v.s}x`)
+        } else {
+          await page.key('0')
+          await settle()
+          v = await state()
+          t.check(v.s === 1, `0 left it at ${v.s}x`)
+          await page.mouse(c.x, c.y)
+          await settle()
+          v = await state()
+          t.check(v.s >= 2 && v.s <= 3, `a click zoomed to ${v.s}x, not 2.5x`)
+          await sleep(400)
+          await page.mouse(c.x, c.y, { count: 2 })
+          await settle()
+          v = await state()
+          t.check(v.s === 1, `a double click left it at ${v.s}x`)
+          await sleep(400)
+          await page.mouse(c.x, c.y, { count: 2 })
+          await settle()
+          v = await state()
+          t.check(v.s >= 2 && v.s <= 3, `a double click on the whole picture zoomed to ${v.s}x, not 2.5x`)
+          await page.key('0')
+          await settle()
+        }
+
+        // the next picture and back: a swipe on touch, the arrow keys with a keyboard
+        const next = async () => (touch ? page.swipe(c.x + 120, c.y, c.x - 120, c.y, { steps: 10, ms: 200 }) : page.key('ArrowRight'))
+        const prev = async () => (touch ? page.swipe(c.x - 120, c.y, c.x + 120, c.y, { steps: 10, ms: 200 }) : page.key('ArrowLeft'))
+        await next()
+        await until(page, () => !!document.querySelector('.vk-photo .vk-photo-img')?.complete && /f3/.test(document.querySelector('.vk-photo .vk-photo-img').getAttribute('src')), 'the next picture did not come')
+        await settle()
+        v = await state()
+        t.check(v.count === '2 / 3' && v.s === 1, `the next picture: ${JSON.stringify({ count: v.count, s: v.s, src: v.src })}`)
+        await next()
+        await until(page, () => /f4/.test(document.querySelector('.vk-photo .vk-photo-img')?.getAttribute('src') ?? ''), 'the Markdown picture did not come third')
+        await settle()
+        await next() // the last: it stays
+        await settle()
+        v = await state()
+        t.check(v.count === '3 / 3' && /f4/.test(v.src) && v.tx === 0, `past the last picture: ${JSON.stringify({ count: v.count, src: v.src, tx: v.tx })}`)
+        await prev()
+        await settle()
+        v = await state()
+        t.check(v.count === '2 / 3', `back went to ${v.count}`)
+        // the second picture zooms too, and is the one shown zoomed on the desktop shot
+        if (!touch) {
+          for (let k = 0; k < 14; k++) { await page.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: c.x, y: c.y, deltaX: 0, deltaY: -120 }); await sleep(30) }
+          await settle()
+          v = await state()
+          t.check(v.s >= 5, `the second picture zoomed to ${v.s}x`)
+          await t.shot(page, 'zoomed-2')
+          if (t.env?.shots) await page.screenshot(`${t.env.shots}/raven_zoom_${device}-zoomed-2.png`)
+        }
+
+        // out: a swipe down on touch (not zoomed), Escape with a keyboard; the page is as it was
+        if (touch) {
+          await page.swipe(c.x, c.y - 40, c.x, c.y + 260, { steps: 12, ms: 240 })
+        } else {
+          await page.key('Escape')
+        }
+        await until(page, () => !document.querySelector('.vk-photo'), 'it did not close', [], 10_000)
+        await sleep(300)
+        const end = await page.eval(() => ({ overflow: document.documentElement.style.overflow, path: location.pathname }))
+        t.check(end.overflow === '' && end.path === ROUTE, `after closing: ${JSON.stringify(end)}`)
+        const b2 = await behind()
+        t.check(b2.y === was.y && b2.msgs === was.msgs && b2.vv === 1, `the page under the viewer moved: ${JSON.stringify({ was, now: b2 })}`)
+        await fits(t, page, `${ROUTE} zoom closed @${device}`)
       },
     })
   }
@@ -2572,6 +2778,122 @@ export function ravenTests() {
         await sleep(200)
         await fits(t, page, `${ROUTE} copy @${device}`)
         await t.shot(page, 'buttons')
+      },
+    })
+  }
+
+  // copy-email: an email address in Raven's words copies itself on a tap, the way inline code does (Raven #4449 wrote
+  // his login as **brendonk+chatgpt@me.com** and on his phone he could not copy it: remark-gfm had made it a mailto
+  // link, so a tap opened Mail). Bold, plain (no trailing comma), italic in a list, inside inline code, a + address
+  // and a phone number (no trailing period) each copy exactly themselves with "Copied" over them; a tap opens
+  // nothing and leaves the page where it was; a [words](mailto:...) link stays a link; his own line's address copies
+  // too. The same in the For you DM. Phone through the textarea fallback, desktop through navigator.clipboard.
+  for (const device of ['phone', 'ipad', 'desktop']) {
+    const touch = device !== 'desktop'
+    tests.push({
+      name: `raven:copy-email:${device}`,
+      group: 'raven',
+      device,
+      timeout: 300_000,
+      async run(t) {
+        const recorder = `(() => {
+          window.__copies = []
+          const rec = (s) => { window.__copies.push(String(s)) }
+          window.__opened = []
+          const open = window.open
+          window.open = function (...a) { window.__opened.push(String(a[0])); return null }
+          document.addEventListener('click', (e) => { const a = e.target.closest && e.target.closest('a[href^="mailto:"]'); if (a) { window.__opened.push(a.href); e.preventDefault() } }, true)
+          if (${touch}) {
+            try { Object.defineProperty(Navigator.prototype, 'clipboard', { configurable: true, get: () => undefined }) } catch (e) {}
+            const exec = Document.prototype.execCommand
+            Document.prototype.execCommand = function (cmd, ...rest) {
+              if (cmd !== 'copy') return exec.call(this, cmd, ...rest)
+              const el = document.activeElement
+              rec(el && el.tagName === 'TEXTAREA' ? el.value.slice(el.selectionStart, el.selectionEnd) : String(document.getSelection()))
+              return true
+            }
+          } else {
+            const fake = { writeText: async (s) => { rec(s) }, readText: async () => '' }
+            Object.defineProperty(Navigator.prototype, 'clipboard', { configurable: true, get: () => fake })
+          }
+        })()`
+        const page = await t.page({ scripts: [recorder] })
+        const st = ravenBackend(page)
+        const now = Date.now()
+        const LINE = 'Your login is **brendonk+chatgpt@me.com**.\n\n'
+          + 'The backup inbox is ops.team@example.co.uk, and [write to Pat](mailto:pat@example.com) for the rest.\n\n'
+          + '- *list.person@example.com* in a list\n- the code `code.user@example.com`\n- or call 732-620-9265.'
+        st.messages.push(
+          { id: 160, author: 'raven', text: LINE, createdAt: iso(now - 2 * MIN), refs: [], meta: { tier: 'opus', model: 'claude-opus-5-5', effort: 'high' }, proposal: null },
+          { id: 161, author: 'brendon', text: 'mine is me.too@example.com', createdAt: iso(now - MIN), refs: [], meta: {}, proposal: null },
+        )
+        // For you: one item with the address in its detail (the read mark is answered here)
+        page.mock('/api/msg/channels/raven-foryou', () => ok({ messages: [
+          { id: 900, author: 'raven', text: '**ChatGPT login**\n\nSign in as **brendonk+chatgpt@me.com**, backup ops.team@example.co.uk.', createdAt: iso(now - 3 * MIN), refs: [], meta: { forYou: { title: 'ChatGPT login' } }, proposal: null },
+        ] }))
+        const prev = page.writeHandler
+        page.onWrite((w) => (w.method === 'POST' && w.path === '/api/msg/channels/raven-foryou/read' ? ok({ ok: true }) : prev(w)))
+
+        await page.goto(ROUTE)
+        await threadUp(page)
+        const row = '.rv-msg[data-kind="raven"]:has(.cp-tap)'
+        await until(page, (sel) => !!document.querySelector(sel), 'the line with the addresses did not show', [row])
+        const snap = await page.eval((sel) => {
+          const r = document.querySelector(sel)
+          const taps = [...r.querySelectorAll('.cp-tap')].map((e) => ({ text: e.textContent, copy: e.dataset.copy, in: e.parentElement.tagName, link: !!e.closest('a') }))
+          return {
+            taps,
+            mailto: [...r.querySelectorAll('a[href^="mailto:"]')].map((a) => a.getAttribute('href')),
+            code: [...r.querySelectorAll('.cp-code')].map((c) => c.textContent),
+            mine: [...document.querySelectorAll('.rv-msg[data-kind="me"] .cp-tap')].map((e) => e.dataset.copy),
+          }
+        }, row)
+        const want = [['brendonk+chatgpt@me.com', 'STRONG'], ['ops.team@example.co.uk', 'P'], ['list.person@example.com', 'EM'], ['732-620-9265', 'LI']]
+        t.check(JSON.stringify(snap.taps.map((x) => [x.copy, x.in])) === JSON.stringify(want) && snap.taps.every((x) => x.text === x.copy && !x.link),
+          `the addresses that copy themselves: ${JSON.stringify(snap.taps)}`)
+        t.check(JSON.stringify(snap.mailto) === '["mailto:pat@example.com"]', `the mail links left in the line: ${JSON.stringify(snap.mailto)}`)
+        t.check(JSON.stringify(snap.code) === '["code.user@example.com"]', `the inline code: ${JSON.stringify(snap.code)}`)
+        t.check(JSON.stringify(snap.mine) === '["me.too@example.com"]', `his own line's address: ${JSON.stringify(snap.mine)}`)
+
+        const copies = () => page.eval(() => window.__copies.slice())
+        const tapAndRead = async (sel, label) => {
+          await page.eval((s) => document.querySelector(s)?.scrollIntoView({ block: 'center', behavior: 'instant' }), sel)
+          await sleep(150)
+          const n = (await copies()).length
+          await page.tap({ sel }, { wait: 20_000 })
+          await until(page, (k) => window.__copies.length > k, `${label} copied nothing`, [n], 10_000)
+          const got = (await copies()).pop()
+          const hint = await page.eval((s) => { const c = document.querySelector(s); return { state: c?.dataset.state, after: c ? getComputedStyle(c, '::after').content : '' } }, sel)
+          return { got, hint }
+        }
+        const cases = [
+          ['bold', `${row} strong > .cp-tap`, 'brendonk+chatgpt@me.com'],
+          ['plain', `${row} p > .cp-tap`, 'ops.team@example.co.uk'],
+          ['italic in a list', `${row} li em > .cp-tap`, 'list.person@example.com'],
+          ['phone', `${row} li > .cp-tap`, '732-620-9265'],
+          ['inline code', `${row} .cp-code`, 'code.user@example.com'],
+          ['his own line', '.rv-msg[data-kind="me"] .cp-tap', 'me.too@example.com'],
+        ]
+        for (const [label, sel, exp] of cases) {
+          const { got, hint } = await tapAndRead(sel, label)
+          t.check(got === exp && hint.state === 'ok' && hint.after === '"Copied"', `${label}: copied ${JSON.stringify(got)}, want ${JSON.stringify(exp)}, hint ${JSON.stringify(hint)}`)
+          if (label === 'bold') await t.shot(page, 'email-copied')
+        }
+        const after = await page.eval(() => ({ path: location.pathname, opened: window.__opened.slice() }))
+        t.check(after.path === ROUTE && after.opened.length === 0, `a tap on an address opened something: ${JSON.stringify(after)}`)
+        await until(page, () => !document.querySelector('.rv [data-state="ok"]'), 'a Copied did not go away', [], 4000)
+        await fits(t, page, `${ROUTE} copy-email @${device}`)
+
+        // the For you DM: the bold + address and the plain one copy themselves too
+        await page.goto('/m/foryou')
+        await until(page, () => document.querySelectorAll('.fy-item .cp-tap').length === 2, 'For you did not show its two addresses', [], 20_000)
+        const fb = await tapAndRead('.fy-item strong > .cp-tap', 'For you: bold')
+        t.check(fb.got === 'brendonk+chatgpt@me.com' && fb.hint.state === 'ok', `For you: bold copied ${JSON.stringify(fb)}`)
+        const fp = await tapAndRead('.fy-item p > .cp-tap', 'For you: plain')
+        t.check(fp.got === 'ops.team@example.co.uk' && fp.hint.state === 'ok', `For you: plain copied ${JSON.stringify(fp)}`)
+        const fyAfter = await page.eval(() => ({ path: location.pathname, opened: window.__opened.slice() }))
+        t.check(fyAfter.path === '/m/foryou' && fyAfter.opened.length === 0, `For you: a tap opened something: ${JSON.stringify(fyAfter)}`)
+        await t.shot(page, 'foryou-copied')
       },
     })
   }

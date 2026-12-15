@@ -15,7 +15,7 @@ import type { RavenToolCtx } from '../types.js'
 import { io, onIoReset, type BoardRow } from './io.js'
 import { noteRavenTouched } from './owned.js'
 import { checkKeys, findOutside, outsideIo, outsideLabel, outsideSessions, plainRules, screenTail, screenVerdict, tmuxKeys, viaWords, type OutsideSession } from './outside.js'
-import { AUTO_CLOSE_MS, closesAt, getWatch, keepWatch, listWatches, removeWatch, startWatch, turnOpen, waitCounts, watchKey, type Watch } from './watch.js'
+import { AUTO_CLOSE_MS, closesAt, getWatch, keepWatch, listWatches, removeWatch, setWaiting, startWatch, turnOpen, waitCounts, WAITING_MAX, watchKey, type Watch } from './watch.js'
 import { ago, clip, et, needBrendon, RavenToolError, toolRun } from './util.js'
 
 // Brendon's Claude sessions, as Raven reaches them.
@@ -62,7 +62,8 @@ export type WatchState = 'working' | 'idle' | 'closed'
  * from Raven's label when that says more than the pane label, `status` the first sentence of its newest answer when short. `state` is null when thor's board is not answering for a window on thor;
  * `lastAt` is its last activity (its newest transcript line, or when it closed).
  */
-export type RavenWatch = { pane: string; label: string; sessionId: string; since: string; title?: string; status?: string; state: WatchState | null; lastAt: string }
+/** waiting: what an idle session waits on, as Raven noted it (watch.ts setWaiting); the card shows it in place of Idle */
+export type RavenWatch = { pane: string; label: string; sessionId: string; since: string; title?: string; status?: string; waiting?: string; state: WatchState | null; lastAt: string }
 
 type MainRec = { pane: string; label: string; sessionId: string; at: string }
 
@@ -619,7 +620,11 @@ export async function sessionsState(): Promise<{ mains: RavenMain[]; watching: R
   const card = (w: Watch, state: WatchState | null, at: number): RavenWatch => {
     const title = titleOf(w)
     const status = w.status ?? ''
-    return { pane: w.pane, label: w.label, sessionId: w.sessionId, since: w.since, ...(title ? { title } : {}), ...(status ? { status } : {}), state, lastAt: new Date(at).toISOString() }
+    const waiting = w.waiting ?? ''
+    return {
+      pane: w.pane, label: w.label, sessionId: w.sessionId, since: w.since, ...(title ? { title } : {}), ...(status ? { status } : {}), ...(waiting ? { waiting } : {}),
+      state, lastAt: new Date(at).toISOString(),
+    }
   }
   const live = listWatches()
   const watching = await Promise.all(live.map(async (w): Promise<RavenWatch> => {
@@ -668,6 +673,9 @@ function jobLine(w: Watch): string {
   return `, ${what}${kept}${at !== null ? `, closes on its own at ${et(at)}` : ''}`
 }
 
+/** A watch's waiting note for its snapshot line. */
+const waitingLine = (w: Pick<Watch, 'waiting'>): string => (w.waiting ? `, card note: "${w.waiting}"` : '')
+
 /** Plain lines for Raven's prompt: main terminals, watched sessions, other panes. */
 export async function sessionsSnapshot(): Promise<string> {
   // the run loop gives the whole snapshot 5 s (lib/raven/run.ts): thor gets 4 of them
@@ -684,7 +692,7 @@ export async function sessionsSnapshot(): Promise<string> {
   if (all.length) {
     lines.push('Watched sessions (everything they write comes to you; he sees only what you tell him):')
     for (const w of all) {
-      lines.push(`- ${w.label}${w.pane ? ` (pane ${w.pane})` : ' (window on thor)'}: ${w.title ? `on "${clip(w.title, 100)}", ` : ''}since ${et(w.since)}, last activity ${ago(io.now() - Date.parse(w.lastActivityAt))} ago${w.followUp ? `, follow-up: ${clip(w.followUp, 200)}` : ''}${jobLine(w)}`)
+      lines.push(`- ${w.label}${w.pane ? ` (pane ${w.pane})` : ' (window on thor)'}: ${w.title ? `on "${clip(w.title, 100)}", ` : ''}since ${et(w.since)}, last activity ${ago(io.now() - Date.parse(w.lastActivityAt))} ago${w.followUp ? `, follow-up: ${clip(w.followUp, 200)}` : ''}${jobLine(w)}${waitingLine(w)}`)
     }
   } else {
     lines.push('Watched sessions: none.')
@@ -1453,6 +1461,8 @@ export function registerSessionTools(server: McpServer, ctx: RavenToolCtx): void
     if (!t || !ravenOwnSession(t.sessionId, t.pane?.name) || (t.pane && mainOf(t.pane.name))) needBrendon(ctx, 'Marking a session done other than one Raven started or reopened')
     if (!t) throw new RavenToolError(`no session matches "${a.session}"`)
     if (!(await io.markDone([t.sessionId]).catch(() => false))) throw new RavenToolError(`thor did not answer, so ${t.label} is not marked done`)
+    // done is not waiting on anyone: the card's note goes
+    setWaiting({ pane: t.pane?.name, sessionId: t.sessionId }, '')
     ctx.acted()
     return { done: true, session: t.label, sessionId: t.sessionId, pane: t.pane?.name }
   }))
@@ -1501,10 +1511,14 @@ export function registerSessionTools(server: McpServer, ctx: RavenToolCtx): void
 
   server.registerTool('session_keep', {
     description: 'Keep a session you started with session_start (or reopened with session_recover) open while it waits on something long (a release, a build, a long test run): '
-      + `nothing closes it on its own until minutes from now (default ${KEEP_DEFAULT_MIN}, at most ${KEEP_MAX_MIN}), and its background wait shows `
-      + `Working on Brendon's Watching card meanwhile. Without it, a session you started that stays quiet ${AUTO_CLOSE_MIN} minutes after an answer `
+      + `nothing closes it on its own until minutes from now (default ${KEEP_DEFAULT_MIN}, at most ${KEEP_MAX_MIN}). Brendon's Watching card shows it Working `
+      + 'meanwhile only while its pane shows a background shell, monitor or agent still running; otherwise it reads Idle. So whenever it waits on a person '
+      + '(he or a client must sign in, answer, approve) or on a long job outside its pane (a timer, a runner, a release on another host), set waiting: '
+      + `a short note (at most ${WAITING_MAX} characters) the card shows in place of Idle, e.g. "Waiting on Anna: sign-in Tue 12/15" or "Waiting on game runner: round 14". `
+      + 'Set it again when what it waits on changes; an empty string clears it (session_stop and session_done clear it too). '
+      + `Without session_keep, a session you started that stays quiet ${AUTO_CLOSE_MIN} minutes after an answer `
       + 'is closed and marked done on its own. Use it in the run whose answer says it still waits; a job that is done gets session_stop instead.',
-    inputSchema: { session: z.string().max(120), minutes: z.number().int().min(1).max(KEEP_MAX_MIN).optional() },
+    inputSchema: { session: z.string().max(120), minutes: z.number().int().min(1).max(KEEP_MAX_MIN).optional(), waiting: z.string().max(200).optional() },
   }, (a) => toolRun(async () => {
     const r = await resolve(a.session, await io.listPanes(), false)
     if (r.kind !== 'pane' || !ravenLaunched(r.pane)) throw new RavenToolError('session_keep is only for a session you started with session_start or reopened with session_recover; nothing closes the others on its own')
@@ -1512,6 +1526,8 @@ export function registerSessionTools(server: McpServer, ctx: RavenToolCtx): void
     if (!w?.job) throw new RavenToolError(`${r.pane.label} is not watched as a job, so nothing closes it on its own`)
     const until = io.now() + (a.minutes ?? KEEP_DEFAULT_MIN) * 60_000
     keepWatch(w.key, until)
-    return { kept: r.pane.name, label: r.pane.label, until: et(until) }
+    if (a.waiting !== undefined) setWaiting({ pane: w.key }, a.waiting)
+    const waiting = getWatch(w.key)?.waiting
+    return { kept: r.pane.name, label: r.pane.label, until: et(until), ...(waiting ? { waiting } : {}) }
   }))
 }

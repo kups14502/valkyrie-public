@@ -430,6 +430,7 @@ html[data-motion='reduced'] :is(.rv-drawer, .rv-drawer-back, .rv-needs-sheet) { 
 .rv-dot[data-state='watch'] { background: color-mix(in srgb, var(--fg) 55%, transparent); }
 .rv-dot[data-state='error'] { background: var(--hot); box-shadow: var(--hot-glow); }
 .rv-dot[data-state='resting'] { background: color-mix(in srgb, var(--fg) 35%, transparent); }
+.rv-dot[data-state='waiting'] { background: transparent; box-shadow: inset 0 0 0 1.5px var(--hot); }
 .rv-dot[data-state='off'] { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--dim) 50%, transparent); opacity: .5; }
 html[data-motion='reduced'] .rv-dot { animation: none; }
 
@@ -468,6 +469,9 @@ html[data-motion='reduced'] .rv-dot { animation: none; }
 .rv-wcard-meta > * + *::before { content: '\00b7'; margin-right: 6px; }
 .rv-wcard-state { flex: none; font-weight: 600; }
 .rv-wcard[data-state='working'] .rv-wcard-state { color: var(--fg); }
+/* waiting on a person or a long job (Raven's note): its own color, not Idle's dim nor Working's accent; the note takes the room the line has */
+.rv-wcard[data-state='waiting'] { border-color: color-mix(in srgb, var(--hot) 35%, transparent); }
+.rv-wcard-waiting { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--hot); }
 .rv-wcard-at { flex: none; }
 .rv-wcard-from { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 /* the session's latest status line: one line, shown only while it fits whole (Messages.tsx FitLine) */

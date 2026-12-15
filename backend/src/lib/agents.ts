@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import {
-  addEvent, addMessage, agentsWithOpenEvents, archiveChannel, bump, claimEvents, dmChannel, endRun, failStaleRuns, getAgent, getChannel,
+  addEvent, addMessage, agentsWithOpenEvents, archiveChannel, bump, claimEvents, dmChannel, endRun, failStaleRuns, getAgent, getChannel, getMessage,
   getKv, listAgents, listChannels, listMessages, listRuns, nowIso, openEvents, patchAgent, pruneEvents, pruneMail, pruneMessages,
   pruneTracked, releaseEvents, removedAgentProjects, runsSince, setKv, startRun, trackerCounts, updateMessage, upsertAgent, upsertChannel,
   type Agent, type AgentEvent, type Channel, type Message, type Ref, AgentError,
@@ -170,12 +170,15 @@ export function canPost(agent: Agent, ch: Channel): boolean {
  */
 function mirrorToRaven(agent: Agent, msg: Message): void {
   ensureRavenChannel()
-  if (foldIntoRelay(agent, msg)) return
-  addMessage({
+  const run = msg.proposalId !== null ? runOf(agent.id) : null
+  if (run && foldCardIntoAnswer(agent, msg, run)) return
+  const folded = foldIntoRelay(agent, msg)
+  const line = folded ?? addMessage({
     channelId: RAVEN_CHANNEL, author: agent.id, text: msg.text, refs: msg.refs, notify: true, hop: msg.hop, proposalId: msg.proposalId,
     meta: { relay: { kind: 'agent', from: agent.id, label: agent.name, sourceMessageId: msg.id } },
   })
-  ravenPush(agent.name, msg.text)
+  if (run) run.ravenCard = line.id
+  if (!folded) ravenPush(agent.name, msg.text)
 }
 
 const FOLD_MS = 15 * 60_000
@@ -188,16 +191,16 @@ const ticketKeys = (refs: Ref[]) => refs.flatMap((r) => (r.type === 'ticket' ? [
  * (the assignment, then the internal note) joins that relay instead of opening a new one.
  * Only while that relay is still the newest line in the thread, and no second buzz.
  */
-function foldIntoRelay(agent: Agent, msg: Message): boolean {
+function foldIntoRelay(agent: Agent, msg: Message): Message | null {
   const keys = ticketKeys(msg.refs)
-  if (!keys.length) return false
+  if (!keys.length) return null
   const last = listMessages(RAVEN_CHANNEL, { limit: 1 })[0]
   const relay = last?.meta.relay
-  if (!last || relay?.kind !== 'agent' || relay.from !== agent.id) return false
-  if (Date.now() - Date.parse(last.createdAt) > FOLD_MS) return false
+  if (!last || relay?.kind !== 'agent' || relay.from !== agent.id) return null
+  if (Date.now() - Date.parse(last.createdAt) > FOLD_MS) return null
   const had = new Set(ticketKeys(last.refs))
-  if (!keys.some((k) => had.has(k))) return false
-  const text = BARE_PROPOSAL_RE.test(msg.text.trim()) || last.text.includes(msg.text.trim()) ? last.text : `${last.text}\n\n${msg.text}`
+  if (!keys.some((k) => had.has(k))) return null
+  const text = joinText(last.text, msg.text)
   const seen = new Set(last.refs.map((r) => JSON.stringify(r)))
   const refs = [...last.refs, ...msg.refs.filter((r) => !seen.has(JSON.stringify(r)))]
   let proposalId = last.proposalId
@@ -206,7 +209,51 @@ function foldIntoRelay(agent: Agent, msg: Message): boolean {
     if (proposalId === null) proposalId = msg.proposalId
     else if (proposalId !== msg.proposalId && !more.includes(msg.proposalId)) more.push(msg.proposalId)
   }
-  updateMessage(last.id, { text, refs, proposalId, meta: { ...last.meta, relay: { ...relay, ...(more.length ? { proposalIds: more } : {}) } } })
+  return updateMessage(last.id, { text, refs, proposalId, meta: { ...last.meta, relay: { ...relay, ...(more.length ? { proposalIds: more } : {}) } } })
+}
+
+/** One line's text with another's added under it, unless it says nothing new (a bare proposal line, or text it already holds). */
+function joinText(prev: string, next: string): string {
+  const n = next.trim()
+  return BARE_PROPOSAL_RE.test(n) || prev.includes(n) ? prev : `${prev}\n\n${next}`
+}
+
+const mergeRefs = (a: Ref[], b: Ref[]): Ref[] => {
+  const seen = new Set(a.map((r) => JSON.stringify(r)))
+  return [...a, ...b.filter((r) => !seen.has(JSON.stringify(r)))]
+}
+
+/**
+ * One answer, one item: an agent run that answers in Raven's thread (agent_ask) and makes a
+ * proposal shows as the card alone, its answer in the card's note, with one buzz. The run
+ * keeps the thread line its card went to (ravenCard) and the line of its answer (ravenAnswer).
+ */
+function runOf(agentId: string): RunCtx | null {
+  for (const r of RUN_TOKENS.values()) if (r.agentId === agentId) return r
+  return null
+}
+
+function runLine(id: number | undefined): Message | null {
+  const m = id ? getMessage(id) : null
+  return m && m.channelId === RAVEN_CHANNEL ? m : null
+}
+
+/** A proposal card after this run's answer in the thread: the answer takes the card. */
+function foldCardIntoAnswer(agent: Agent, msg: Message, run: RunCtx): boolean {
+  const ans = runLine(run.ravenAnswer)
+  if (!ans) return false
+  const relay = ans.meta.relay!
+  let proposalId = ans.proposalId
+  const more = [...(relay.proposalIds ?? [])]
+  if (proposalId === null) proposalId = msg.proposalId
+  else if (proposalId !== msg.proposalId && !more.includes(msg.proposalId!)) more.push(msg.proposalId!)
+  updateMessage(ans.id, {
+    text: joinText(ans.text, msg.text), refs: mergeRefs(ans.refs, msg.refs), proposalId,
+    meta: { ...ans.meta, relay: { ...relay, ...(more.length ? { proposalIds: more } : {}) } },
+  })
+  // the answer buzzed already when it asked for him; otherwise the card's buzz is the one
+  if (!ans.notify) ravenPush(agent.name, msg.text)
+  run.ravenCard = ans.id
   return true
 }
 
@@ -221,10 +268,16 @@ export function agentPost(agent: Agent, channelId: string, text: string, opts: {
   const notify = Boolean(opts.notify) || mentions.includes('brendon')
   const hop = opts.hop ?? 0
   const inRaven = ch.id === RAVEN_CHANNEL
-  const msg = addMessage({
-    channelId, author: agent.id, text: body, refs: opts.refs, mentions, notify, hop, proposalId: opts.proposalId ?? null,
-    meta: inRaven ? { relay: { kind: 'agent', from: agent.id, label: agent.name } } : undefined,
-  })
+  // an answer in the thread after this run's proposal card goes into the card's note: no second item, no second buzz
+  const run = inRaven && !opts.proposalId ? runOf(agent.id) : null
+  const card = run ? runLine(run.ravenCard) : null
+  const msg = card
+    ? updateMessage(card.id, { text: joinText(card.text, body), refs: mergeRefs(card.refs, opts.refs ?? []) })!
+    : addMessage({
+      channelId, author: agent.id, text: body, refs: opts.refs, mentions, notify, hop, proposalId: opts.proposalId ?? null,
+      meta: inRaven ? { relay: { kind: 'agent', from: agent.id, label: agent.name } } : undefined,
+    })
+  if (run && !card) run.ravenAnswer = msg.id
   const targets = new Set(mentions.filter((m) => m !== 'brendon'))
   if (ch.kind === 'dm') for (const id of ch.agentIds) if (id !== agent.id) targets.add(id)
   if (hop < MAX_HOP) {
@@ -237,8 +290,11 @@ export function agentPost(agent: Agent, channelId: string, text: string, opts: {
   }
   if (inRaven) {
     // Raven passes it on, acts on it, or lets it be: (no reply)
-    if (hop < MAX_HOP) wakeRavenWith('agent_reply', { messageId: msg.id, from: agent.id, name: agent.name, text: clip(body, 3000), hop: hop + 1 })
-    if (notify) ravenPush(agent.name, body)
+    if (hop < MAX_HOP) {
+      const text = card ? `${clip(body, 3000)}\n(Shown to Brendon in the note of its proposal card #${card.proposalId}, message ${card.id}: he has it.)` : clip(body, 3000)
+      wakeRavenWith('agent_reply', { messageId: msg.id, from: agent.id, name: agent.name, text, hop: hop + 1 })
+    }
+    if (notify && !card) ravenPush(agent.name, body)
   } else if (notify) {
     mirrorToRaven(agent, msg)
   }
@@ -332,7 +388,7 @@ export function checkNow(agentId: string): void {
 // ------------------------------------------------------------- runs ------
 // A run's token is how the MCP endpoint knows which agent is calling.
 
-export type RunCtx = { agentId: string; runId: string; hop: number; acted: number }
+export type RunCtx = { agentId: string; runId: string; hop: number; acted: number; ravenCard?: number; ravenAnswer?: number }
 const RUN_TOKENS = new Map<string, RunCtx>()
 
 export const runForToken = (token: string): RunCtx | null => RUN_TOKENS.get(token) ?? null

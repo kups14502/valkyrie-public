@@ -20,7 +20,7 @@ import { useTick } from './data'
 import { setRavenWidgetOn, useRavenWidgetOn } from '../../lib/ravenWidget'
 import { requestIntent } from './shell'
 import { Icon } from './icons'
-import { PhotoViewer } from './photo'
+import { PhotoLink } from './photo'
 import { Press, cx, toast } from './ui'
 import './raven.css'
 
@@ -444,13 +444,12 @@ export function RavenWidgetRow() {
 
 /**
  * A message's files: pictures as thumbnails, anything else as a name chip. A picture opens full size in the app
- * (kit/photo.tsx; Ctrl or a middle click still opens it in a tab), any other file opens the file.
+ * (kit/photo.tsx: zoom, and every picture of the message a swipe away; Ctrl or a middle click still opens it in a
+ * tab), any other file opens the file. The thumbnail is the file itself drawn small, so the viewer has the original.
  */
 export function RavenFiles({ files }: { files: RavenFile[] }) {
   const url = useRavenFileUrl()
-  const [shown, setShown] = useState<RavenFile | null>(null)
   if (!files.length) return null
-  const shownSrc = shown ? url(shown.id) : null
   return (
     <div className="rv-files">
       {files.map((f) => {
@@ -458,21 +457,9 @@ export function RavenFiles({ files }: { files: RavenFile[] }) {
         if (isImageFile(f)) {
           return href
             ? (
-              <a
-                key={f.id}
-                className="rv-thumb"
-                href={href}
-                target="_blank"
-                rel="noopener noreferrer"
-                title={f.name}
-                onClick={(e) => {
-                  if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return
-                  e.preventDefault()
-                  setShown(f)
-                }}
-              >
+              <PhotoLink key={f.id} className="rv-thumb" src={href} name={f.name} title={f.name}>
                 <img src={href} alt={f.name} loading="lazy" draggable={false} />
-              </a>
+              </PhotoLink>
             )
             : <span key={f.id} className="rv-thumb" title={f.name} />
         }
@@ -481,7 +468,6 @@ export function RavenFiles({ files }: { files: RavenFile[] }) {
           ? <a key={f.id} className="rv-file" href={href} target="_blank" rel="noopener noreferrer">{label}</a>
           : <span key={f.id} className="rv-file">{label}</span>
       })}
-      {shown && shownSrc && <PhotoViewer src={shownSrc} name={shown.name} onClose={() => setShown(null)} />}
     </div>
   )
 }
@@ -535,6 +521,10 @@ export function RavenFab() {
       aria-expanded={open}
       title={`${label}: Ctrl+Shift+Space`}
       onPress={() => (open ? setQuickOpen(false) : openRavenQuick())}
+      // the sheet opens on the finger's lift, and on a phone its Send (off while the box is empty) rises under the
+      // finger: the tap's own mouse events would then reach that disabled button and the browser would take the
+      // focus off the box. Ending the touch here sends no mouse events after it.
+      onTouchEnd={(e) => e.preventDefault()}
     >
       <Icon name={Bird} size={20} tone={open || unread ? 'fg' : 'dim'} glow={open || unread > 0} />
     </Press>
@@ -715,7 +705,7 @@ export function RavenQuick() {
             {reply
               ? (
                 <div className="rv-q-reply">
-                  <Markdown className="rv-md">{reply.text}</Markdown>
+                  <Markdown className="rv-md" tap>{reply.text}</Markdown>
                   <p className="rv-meta" title={replyMetaTitle(reply.meta)}>{replyMetaLine(reply.meta, reply.createdAt)}</p>
                 </div>
               )

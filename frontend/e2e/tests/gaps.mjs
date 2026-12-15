@@ -6,7 +6,9 @@
 //                   Mark done, Undo), open terminals (reattach, two-tap close),
 //                   a live session's own terminal on its Live row (one row, its
 //                   reattach, pop-out and two-tap close; phone, iPad, desktop),
-//                   Stop all (panes first, then sessions, one at a time),
+//                   panes ended by a thor restart (off Open terminals, their
+//                   rows "ended" in Recent, Recover reopens them; phone and
+//                   desktop) and a running pane that stays listed, Stop all (panes first, then sessions, one at a time),
 //                   search over title, project and folder, resume on thor's screen
 //   AI > Projects   a project's detail: tick and add tasks, cancel and add
 //                   reminders, edit the next action
@@ -112,6 +114,54 @@ async function boardUp(page) {
   await page.waitFor(`!!document.querySelector('${row(BOARD_IDS.closed)}')`, { timeout: 12_000, message: 'the fixture board did not render' })
   await sleep(500)
 }
+
+// ---------- a thor restart under the panes ----------
+
+/** What thor's ssh prints when thor goes down under a pane; tmux keeps the pane, ended (remain-on-exit). */
+const DROPPED = { dead: true, deadStatus: 255, deadText: 'Connection to thor closed by remote host.' }
+
+/** A pane resuming one of the board's sessions (made-up name), running unless told otherwise. */
+function resumePane(name, sessionId, label, age, extra = {}) {
+  const now = Date.now()
+  return {
+    name, label, host: 'thor', mode: 'resume', target: sessionId, sessionId, createdAt: now - age, activityAt: now - 30_000,
+    clients: 0, dead: false, deadStatus: null, deadText: '', size: '80x24', projectId: '', ...extra,
+  }
+}
+
+/**
+ * Before thor restarts: the live session runs in its pane (vk-...b3), the zeta
+ * session in another (vk-...b4, so the board has it live too), beside an odin
+ * shell (b1) and a new thor pane whose conversation the board has no row for (b2).
+ */
+function beforeRestart() {
+  const st = sessionsState()
+  st.panes.push(livePane(), resumePane('vk-e2e00000b4', BOARD_IDS.zeta, 'E2E notes cleanup', 200_000))
+  for (const s of st.board.sessions) if (s.sessionId === BOARD_IDS.zeta) Object.assign(s, { live: true, activity: 'idle', onDesk: true })
+  return st
+}
+
+/** thor restarted: nothing runs on it (its board says so), and every thor pane's ssh dropped. The odin shell runs on. */
+function restartThor(st) {
+  for (const s of st.board.sessions) if (s.live) Object.assign(s, { live: false, activity: 'closed', onDesk: false })
+  st.panes = st.panes.map((p) => (p.host === 'thor' ? { ...p, ...DROPPED } : p))
+}
+
+/** What the Sessions page shows: Open terminals (title and state word), each row's group and state word. */
+const sessionsSeen = (page) => page.eval(() => {
+  const root = document.querySelector('.vl-page[data-active]') ?? document
+  const txt = (el) => (el?.textContent ?? '').trim()
+  return {
+    terms: [...root.querySelectorAll('section[data-g="terms"] .vc-term')].map((e) => `${txt(e.querySelector('.vc-row-title'))}:${txt(e.querySelector('.vc-state'))}`),
+    rows: Object.fromEntries([...root.querySelectorAll('.vc-item[data-row]')].map((e) => [
+      txt(e.querySelector('.vc-row-title')),
+      { group: e.closest('section[data-g]')?.getAttribute('data-g') ?? '', state: txt(e.querySelector('.vc-row-meta .vc-state')), ended: !!e.querySelector('.vc-state[data-ended]'), term: e.getAttribute('data-term') ?? '' },
+    ])),
+    // how many times each title shows anywhere on the page (rows and terminals)
+    counts: [...root.querySelectorAll('.vc-row-title')].map(txt).reduce((m, x) => ({ ...m, [x]: (m[x] ?? 0) + 1 }), {}),
+    recover: txt([...root.querySelectorAll('.vc-sec .vc-ghead-act')].find((b) => /Recover/.test(b.textContent ?? ''))),
+  }
+})
 
 function sessionTests() {
   return [
@@ -337,6 +387,93 @@ function sessionTests() {
         })
       },
     })),
+    // thor restarts under two panes that run board sessions: each ssh drops and
+    // tmux keeps the pane, ended. Those panes leave Open terminals by
+    // themselves; each session shows once, on its Recent row (closed, not done)
+    // marked "ended", and Recover desk reopens it. The odin shell still runs and
+    // stays; the ended thor pane the board has no row for stays, to be read.
+    // Nothing is closed and nothing is marked done.
+    ...['phone', 'desktop'].map((device) => ({
+      name: `gap:sessions:ended-panes:${device}`,
+      group: 'gaps',
+      device,
+      timeout: 60_000,
+      async run(t) {
+        const st = beforeRestart()
+        const page = await t.page()
+        sessionsBackend(page, st)
+        page.onWrite((w) => (w.method === 'POST' && w.path === '/api/hosts/thor/launch' ? ok({ ok: true }) : undefined))
+        await page.goto('/m/ai/sessions')
+        await boardUp(page)
+        await page.waitFor(() => document.querySelectorAll('section[data-g="live"] .vc-item[data-term]').length === 2, { timeout: 12_000, message: 'before the restart, the two running sessions did not carry their panes on Live' })
+        const s0 = await sessionsSeen(page)
+        t.check(s0.terms.join(',') === 'E2E shell:shell,E2E pane:claude', `before the restart Open terminals lists ${s0.terms.join(', ')}`)
+
+        restartThor(st)
+        await page.goto('/m/ai/sessions')
+        await boardUp(page)
+        // the dead panes and the board's rows land in either order: wait for the list to settle
+        // (a failed wait is a failure, and the screenshot is still taken, so the page it left shows)
+        await page.waitFor(() => {
+          const root = document.querySelector('.vl-page[data-active]') ?? document
+          return root.querySelectorAll('.vc-state[data-ended]').length === 2 && root.querySelectorAll('section[data-g="terms"] .vc-term').length === 2
+        }, { timeout: 15_000, message: 'after the restart the ended panes did not leave Open terminals, or their rows do not say ended' })
+          .catch((e) => t.check(false, e.message))
+        await sleep(600)
+        await t.shot(page, 'after-restart')
+        const s1 = await sessionsSeen(page)
+        t.check(s1.terms.join(',') === 'E2E shell:shell,E2E pane:ended', `Open terminals lists ${s1.terms.join(', ')}, want the running odin shell and the ended pane no row holds`)
+        for (const title of ['E2E live session', 'E2E notes cleanup']) {
+          const r = s1.rows[title]
+          t.check(r?.group === 'recent' && r.ended && r.state === 'ended' && !r.term, `"${title}" shows as ${JSON.stringify(r)}, want its Recent row saying ended, with no terminal`)
+          t.check(s1.counts[title] === 1, `"${title}" shows ${s1.counts[title]} times, want once`)
+        }
+        t.check(s1.rows['E2E closed session']?.group === 'recent' && !s1.rows['E2E closed session'].ended, `"E2E closed session" shows as ${JSON.stringify(s1.rows['E2E closed session'])}, want Recent and not ended (it had no pane)`)
+        t.check(!s1.rows['E2E live session'] || s1.rows['E2E live session'].group !== 'live', 'a session thor no longer runs stayed under Live')
+        t.check(s1.recover === 'Recover desk (3)', `Recover reads "${s1.recover}", want "Recover desk (3)" (the two ended sessions and the closed one)`)
+        t.check(!page.writes.length, `the page sent ${page.writes.map((w) => `${w.method} ${w.path}`).join(', ')} on its own (nothing may close a pane or mark a session done)`)
+
+        await t.step('Recover desk reopens the ended sessions', async () => {
+          await page.tap({ sel: '.vc-sec .vc-ghead-act', text: 'Recover desk (3)' })
+          await waitW(page, 3, 10_000)
+          await page.waitToast(/Reopened 3/)
+          const ids = page.writes.map((w) => w.json?.sessionId)
+          t.check(page.writes.every((w) => w.method === 'POST' && w.path === '/api/hosts/thor/launch'), `Recover sent ${page.writes.map((w) => `${w.method} ${w.path}`).join(', ')}, want only launches on thor`)
+          t.check(sameSet(ids, [BOARD_IDS.live, BOARD_IDS.zeta, BOARD_IDS.closed]), `Recover reopened ${ids.join(', ')}, want the two ended sessions and the closed one`)
+        })
+      },
+    })),
+    // The other side: a pane that still runs is never taken off the list. The
+    // live session's pane stays on its Live row even beside its own old ended
+    // pane (thor restarted, then it was reopened in a new pane), and a pane
+    // reopened before thor's board caught up stays under Open terminals.
+    {
+      name: 'gap:sessions:live-pane-stays',
+      group: 'gaps',
+      device: 'phone',
+      timeout: 45_000,
+      async run(t) {
+        const st = sessionsState()
+        st.panes.push(
+          resumePane('vk-e2e00000b5', BOARD_IDS.live, 'E2E live session', 900_000, DROPPED),
+          livePane(),
+          resumePane('vk-e2e00000b4', BOARD_IDS.zeta, 'E2E notes cleanup', 30_000),
+        )
+        const page = await t.page()
+        sessionsBackend(page, st)
+        await page.goto('/m/ai/sessions')
+        await boardUp(page)
+        await page.waitFor((r) => !!document.querySelector(`section[data-g="live"] ${r}[data-term="vk-e2e00000b3"]`), { args: [row(BOARD_IDS.live)], timeout: 12_000, message: 'the running pane did not stay on its Live row' })
+        await sleep(600)
+        const s = await sessionsSeen(page)
+        t.check(s.terms.join(',') === 'E2E shell:shell,E2E pane:claude,E2E notes cleanup:claude', `Open terminals lists ${s.terms.join(', ')}, want every running pane no live row shows`)
+        t.check(s.rows['E2E live session']?.group === 'live' && s.rows['E2E live session'].state === 'working' && !s.rows['E2E live session'].ended, `the live session shows as ${JSON.stringify(s.rows['E2E live session'])}, want Live, working, with its running pane`)
+        t.check(!Object.values(s.rows).some((r) => r.ended), `a row says ended while a pane runs it: ${JSON.stringify(s.rows)}`)
+        t.check(s.counts['E2E live session'] === 1, `"E2E live session" shows ${s.counts['E2E live session']} times, want once (its old ended pane leaves the list)`)
+        await t.shot(page, 'board')
+        t.check(!page.writes.length, `the page sent ${page.writes.length} write(s) on its own`)
+      },
+    },
     {
       name: 'gap:sessions:stop-all',
       group: 'gaps',

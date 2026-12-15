@@ -13,6 +13,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import express from 'express'
+import { withFixes } from './fixtures/sunriseFixes.mts'
 
 let pass = 0, fail = 0
 const check = (name: string, ok: boolean, got?: unknown) => {
@@ -119,21 +120,7 @@ const req = async (method: string, p: string, body?: unknown) => {
 
 // The live automation as the builder makes it since 2026-11-30: the ramp's share goes through | float before p and k
 // use it (the first tick's 4.9e-05 came back from HA as text), and the closing line says missed when the light is not on.
-function fixed(c: Record<string, unknown>): Record<string, unknown> {
-  const x = structuredClone(c) as any
-  const v = x.actions[0].repeat.sequence[1].variables
-  v.p = v.p.replace(' * f)', ' * (f | float(0)))')
-  v.k = v.k.replace(' * f)', ' * (f | float(0)))')
-  const i = x.actions.findIndex((a: any) => a.action === 'logbook.log' && String(a.data.message).startsWith('finished:'))
-  const fin = x.actions[i]
-  const e = x.actions.find((a: any) => a.action === 'light.turn_on').target.entity_id
-  x.actions[i] = {
-    if: [{ condition: 'template', value_template: `{{ is_state('${e}', 'on') }}` }],
-    then: [fin],
-    else: [{ action: 'logbook.log', data: { ...fin.data, message: `missed: the light is {{ states('${e}') }}, so the sunrise never reached it` } }],
-  }
-  return x
-}
+const fixed = withFixes
 
 const live = {
   version: 1, entity: 'light.dresser', light: 'Bedroom', date: '2026-11-26', start: '10:30', end: '11:00', armed: '10:30:00',

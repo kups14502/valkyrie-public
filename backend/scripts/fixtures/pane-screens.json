@@ -1,5 +1,5 @@
 {
- "about": "Claude Code screens as the account switcher reads them, each with the verdict it must give. backend/src/lib/accountSwitchCore.ts paneLimitState (scripts/accountSwitchSmoke.mts, scripts/accountContinueSmoke.mts) and the copy in thor's Continue-Stopped.ps1 (Test-ContinueStopped.ps1) are both held to it. \"recorded\" screens are tmux captures of Claude Code 2.1.303 on the switcher rig (fake API, dummy tokens); \"win-console\" screens are laid out the way a Windows console buffer reads back (fixed width, rows padded).",
+ "about": "Claude Code screens as the account switcher reads them, each with the verdict it must give. backend/src/lib/accountSwitchCore.ts paneLimitState (scripts/accountSwitchSmoke.mts, scripts/accountContinueSmoke.mts) and the copy in thor's Continue-Stopped.ps1 (Test-ContinueStopped.ps1) are both held to it. \"recorded\" screens are tmux captures of Claude Code 2.1.303 on the switcher rig (fake API, dummy tokens), and the rec-2.1.346 ones of 2.1.346 on the same kind of rig in its own network namespace (120x40, CLAUDE_CODE_NO_FLICKER=1, 2026-12-13); \"win-console\" screens are laid out the way a Windows console buffer reads back (fixed width, rows padded).",
  "screens": [
   {
    "name": "rec-2.1.303-fullscreen-armed",
@@ -50,6 +50,66 @@
    }
   },
   {
+   "name": "rec-2.1.346-5h-stopped-no-wait",
+   "source": "recorded 2.1.346: autoContinueAtUsageLimit off, \"Stop and wait for limit to reset\" picked in the limit menu",
+   "screen": "\n ▐▛███▛█   Claude Code v2.1.346\n▝▜██████▀  Sonnet 5.5 · Claude API\n ▝▝   ▝▝   /tmp/vkrig-98a9bd/work-5h-stop\n\n▎ Auto mode is now Claude Code's default permission mode.\n▎ Auto mode lets Claude handle permission prompts automatically. Claude checks each tool call for risky actions and \n▎ prompt injection before executing, runs the ones it assesses as lower-risk, and blocks the rest.\n▎ https://code.claude.com/docs/en/permission-modes\n\n❯ say hi                                                                                                                \n  ⎿  You've hit your 5-hour limit · resets 4:06am (America/New_York)\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n                         \n\n                                                                                                                      \n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n❯                       \n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n  ⏵⏵ auto mode on (shift+tab to cycle) · ← for agents                   \n",
+   "expect": {
+    "nudge": true,
+    "limit": "session",
+    "armed": false,
+    "promptFound": true,
+    "promptEmpty": true
+   }
+  },
+  {
+   "name": "rec-2.1.346-weekly-stopped-no-wait",
+   "source": "recorded 2.1.346: a seven_day limit 3 days out (never armed), \"Stop and wait for limit to reset\" picked",
+   "screen": "\n ▐▛███▛█   Claude Code v2.1.346\n▝▜██████▀  Sonnet 5.5 · Claude API\n ▝▝   ▝▝   /tmp/vkrig-98a9bd/work-weekly-stop\n\n▎ Auto mode is now Claude Code's default permission mode.\n▎ Auto mode lets Claude handle permission prompts automatically. Claude checks each tool call for risky actions and \n▎ prompt injection before executing, runs the ones it assesses as lower-risk, and blocks the rest.\n▎ https://code.claude.com/docs/en/permission-modes\n\n❯ say hi                                                                                                                \n  ⎿  You've hit your weekly limit · resets Dec 16, 1:07am (America/New_York)\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n                         \n\n                                                                                                                      \n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n❯                       \n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n  ⏵⏵ auto mode on (shift+tab to cycle) · ← for agents                   \n",
+   "expect": {
+    "nudge": true,
+    "limit": "weekly",
+    "armed": false,
+    "promptFound": true,
+    "promptEmpty": true
+   }
+  },
+  {
+   "name": "rec-2.1.346-5h-armed",
+   "source": "recorded 2.1.346: autoContinueAtUsageLimit on",
+   "screen": "\n ▐▛███▛█   Claude Code v2.1.346\n▝▜██████▀  Sonnet 5.5 · Claude API\n ▝▝   ▝▝   /tmp/vkrig-98a9bd/work-5h-armed\n\n▎ Auto mode is now Claude Code's default permission mode.\n▎ Auto mode lets Claude handle permission prompts automatically. Claude checks each tool call for risky actions and \n▎ prompt injection before executing, runs the ones it assesses as lower-risk, and blocks the rest.\n▎ https://code.claude.com/docs/en/permission-modes\n\n❯ say hi                                                                                                                \n  ⎿  You've hit your 5-hour limit · resets 4:06am (America/New_York)\n\n∷ Usage limit reached · set to continue automatically at 4:06am\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n                                                                                                    ◐ medium · /effort\n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n❯                                                                                                                     \n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n  ⚠ Usage limit reached · limit resets 4:06am\n    Continuing automatically at 4:06am · esc to cancel                                                                  \n  ⏵⏵ auto mode on (shift+tab to cycle) · ← for agents                   \n",
+   "expect": {
+    "nudge": true,
+    "limit": "generic",
+    "armed": true,
+    "promptFound": true,
+    "promptEmpty": true
+   }
+  },
+  {
+   "name": "rec-2.1.346-limit-menu",
+   "source": "recorded 2.1.346: the limit menu (\"What do you want to do?\") open",
+   "screen": "\n ▐▛███▛█   Claude Code v2.1.346\n▝▜██████▀  Sonnet 5.5 · Claude API\n ▝▝   ▝▝   /tmp/vkrig-98a9bd/work-5h-noauto\n\n▎ Auto mode is now Claude Code's default permission mode.\n▎ Auto mode lets Claude handle permission prompts automatically. Claude checks each tool call for risky actions and \n▎ prompt injection before executing, runs the ones it assesses as lower-risk, and blocks the rest.\n▎ https://code.claude.com/docs/en/permission-modes\n\n❯ say hi                                                                                                                \n  ⎿  You've hit your 5-hour limit · resets 4:06am (America/New_York)\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n  What do you want to do?\n\n  ❯ 1. Stop and wait for limit to reset                                                                               \n    2. Wait here, then continue automatically at 4:06am                                                                 \n    3. Upgrade your plan\n\n  enter to confirm · esc to cancel                                      \n",
+   "expect": {
+    "nudge": false,
+    "limit": null,
+    "armed": false,
+    "promptFound": false,
+    "promptEmpty": false
+   }
+  },
+  {
+   "name": "rec-2.1.346-idle",
+   "source": "recorded 2.1.346: a normal reply, idle at an empty prompt",
+   "screen": "\n ▐▛███▛█   Claude Code v2.1.346\n▝▜██████▀  Sonnet 5.5 · Claude API\n ▝▝   ▝▝   /tmp/vkrig-98a9bd/work-idle\n\n▎ Auto mode is now Claude Code's default permission mode.\n▎ Auto mode lets Claude handle permission prompts automatically. Claude checks each tool call for risky actions and \n▎ prompt injection before executing, runs the ones it assesses as lower-risk, and blocks the rest.\n▎ https://code.claude.com/docs/en/permission-modes\n\n❯ say hi                                                                                                                \n\n● Hi.\n\n✻ Worked for 0s · done 1:06 AM\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n                                                                                                    ◐ medium · /effort\n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n❯  \n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n  ⏵⏵ auto mode on (shift+tab to cycle) · ← for agents                   \n",
+   "expect": {
+    "nudge": false,
+    "limit": null,
+    "armed": false,
+    "promptFound": true,
+    "promptEmpty": true
+   }
+  },
+  {
    "name": "win-console-2.1.303-armed",
    "source": "recorded, laid out as a 120x30 console",
    "screen": "                                                                                                                        \r\n ▐▛███▛█   Claude Code v2.1.303                                                                                         \r\n▝▜██████▀  Haiku 4.5 · Claude Team                                                                                      \r\n ▝▝   ▝▝   /tmp/ccsw-svc/work                                                                                           \r\n                                                                                                                        \r\n❯ say hi                                                                                                                \r\n  ⎿  You've hit your session limit · resets 2:30pm (America/New_York)                                                   \r\n● Usage limit reached · continuing automatically at 2:30pm · esc to cancel                                              \r\n✻ Crunched for 0s · done 11:30 AM                                                                                       \r\n                                                                                                                        \r\n                                                                                                                        \r\n                                                                                                                        \r\n                                                                                                                        \r\n                                                                                                                        \r\n                                                                                                                        \r\n                                                                                                                        \r\n                                                                                                                        \r\n                                                                                                                        \r\n                                                                                                                        \r\n                                                                                                                        \r\n                                                                                                                        \r\n                                                                                                                        \r\n                                                                                                                        \r\n                                                                                                                        \r\n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\r\n❯                                                                                                                       \r\n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\r\n  ⚠ Usage limit reached · limit resets 2:30pm                                                                           \r\n    Continuing automatically at 2:30pm · esc to cancel                                                                  \r\n  ⏸ manual mode on · ? for shortcuts                                                                                    ",
@@ -92,6 +152,18 @@
    "expect": {
     "nudge": false,
     "limit": null,
+    "armed": false,
+    "promptFound": true,
+    "promptEmpty": true
+   }
+  },
+  {
+   "name": "win-console-2.1.346-5h-stopped-no-wait",
+   "source": "recorded 2.1.346, laid out as a 120x30 console",
+   "screen": "❯ say hi                                                                                                                \r\n  ⎿  You've hit your 5-hour limit · resets 4:06am (America/New_York)                                                    \r\n                                                                                                                        \r\n                                                                                                                        \r\n                                                                                                                        \r\n                                                                                                                        \r\n                                                                                                                        \r\n                                                                                                                        \r\n                                                                                                                        \r\n                                                                                                                        \r\n                                                                                                                        \r\n                                                                                                                        \r\n                                                                                                                        \r\n                                                                                                                        \r\n                                                                                                                        \r\n                                                                                                                        \r\n                                                                                                                        \r\n                                                                                                                        \r\n                                                                                                                        \r\n                                                                                                                        \r\n                                                                                                                        \r\n                                                                                                                        \r\n                                                                                                                        \r\n                                                                                                                        \r\n                                                                                                                        \r\n                                                                                                                        \r\n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\r\n❯                                                                                                                       \r\n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\r\n  ⏵⏵ auto mode on (shift+tab to cycle) · ← for agents                                                                   \r\n",
+   "expect": {
+    "nudge": true,
+    "limit": "session",
     "armed": false,
     "promptFound": true,
     "promptEmpty": true

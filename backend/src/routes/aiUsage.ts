@@ -5,6 +5,7 @@ import { writeFileSync, readFileSync, statSync, openSync, closeSync, fsyncSync, 
 import path from 'node:path'
 import { CLAUDE_ACCOUNTS, DEFAULT_CLAUDE_DIR } from '../lib/claudeAccounts.js'
 import { poolProbe, probePoolToken } from '../lib/accountSwitch.js'
+import { readChatGPTUsage } from '../lib/chatgptUsage.js'
 
 const exec = promisify(execFile)
 const router = Router()
@@ -517,13 +518,13 @@ router.get('/ai-usage', async (_req, res) => {
     // account stayed signed out, freezing every token and cost number with it.
     if (Date.now() - fullAt >= CACHE_TTL_MS) void refreshAIUsage()
     else if (anyDead && Date.now() - cache.at >= CACHE_TTL_AUTH_FAILED_MS) void refreshQuotasOnly()
-    return res.json(cache.data)
+    return res.json({ ...cache.data, chatgpt: await readChatGPTUsage() })
   }
   try {
     await refreshAIUsage()
     const c = cache as { at: number; data: any } | null
     if (!c) return res.status(503).json({ error: 'AI usage warming up' })
-    res.json(c.data)
+    res.json({ ...c.data, chatgpt: await readChatGPTUsage() })
   } catch (err) {
     console.error('[500] failed to read AI usage:', err)
     res.status(500).json({ error: 'failed to read AI usage', detail: (err as Error).message })

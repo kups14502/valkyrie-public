@@ -51,7 +51,7 @@ export function DraftBox({ d }: { d: DraftCard }) {
 export function DraftParts({ parts, className }: { parts: DraftPart[]; className?: string }) {
   return (
     <div className={['dbx-parts', className].filter(Boolean).join(' ')}>
-      {parts.map((p, i) => (p.kind === 'draft' ? <DraftBox key={i} d={p.draft} /> : <Markdown key={i} className="rv-md">{p.text}</Markdown>))}
+      {parts.map((p, i) => (p.kind === 'draft' ? <DraftBox key={i} d={p.draft} /> : <Markdown key={i} className="rv-md" tap>{p.text}</Markdown>))}
     </div>
   )
 }

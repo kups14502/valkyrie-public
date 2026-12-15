@@ -20,8 +20,11 @@ export type RGB = [number, number, number]
 
 export type LightSchedule = {
   version: 1
-  /** the daily default sunrise: wake times (HH:mm, the ramp ends there) on Mon-Fri and on Sat-Sun mornings */
-  sunrise: { on: boolean; entity: string; weekday: string; weekend: string; minutes: number }
+  /**
+   * the daily default sunrise: wake times (HH:mm, the ramp ends there) on Mon-Fri and on Sat-Sun mornings; endKelvin
+   * the white it ends on (it starts at DEFAULT_RAMP's 1% 2200K and ends at 100% endKelvin)
+   */
+  sunrise: { on: boolean; entity: string; weekday: string; weekend: string; minutes: number; endKelvin: number }
   /** lights that are on follow the sun: a white by day, amber fading into a dim deep red by night */
   follow: {
     on: boolean
@@ -40,7 +43,8 @@ export type LightSchedule = {
 
 export const DEFAULT_SCHEDULE: LightSchedule = {
   version: 1,
-  sunrise: { on: true, entity: 'light.dresser', weekday: '09:00', weekend: '10:00', minutes: 30 },
+  // ends on a warm yellow, not the Cool white (Brendon, 2026-12-15: "less white, more yellow like the sun")
+  sunrise: { on: true, entity: 'light.dresser', weekday: '09:00', weekend: '10:00', minutes: 30, endKelvin: 3000 },
   follow: {
     on: true,
     // the app's Warm and Cool presets
@@ -53,8 +57,8 @@ export const DEFAULT_SCHEDULE: LightSchedule = {
   sleep: { on: true, weeknight: '01:00', weekend: '02:00' },
 }
 
-/** The ramp every default sunrise runs: the same as a one-time sunrise's defaults (Raven's light_sunrise). */
-export const DEFAULT_RAMP = { fromPercent: 1, toPercent: 100, fromKelvin: 2200, toKelvin: 6500 } as const
+/** Where every default sunrise starts and the brightness it ends at; the white it ends on is the schedule's sunrise.endKelvin. */
+export const DEFAULT_RAMP = { fromPercent: 1, toPercent: 100, fromKelvin: 2200 } as const
 
 export class ScheduleError extends Error {}
 
@@ -81,6 +85,7 @@ export function mergeSchedule(base: LightSchedule, patch: unknown, lights?: read
     if (!hmBefore(t, sr.minutes as number)) bad(`a ${sr.minutes}-minute sunrise ending at ${t} would start the day before`)
     if (t > '23:53') bad('a wake time must be 23:53 or earlier')
   }
+  if (!isInt(sr.endKelvin, 2000, 7000)) bad('the sunrise\'s end kelvin is a whole number 2000 to 7000')
   if (!isInt(fo.warmKelvin, 2000, 7000) || !isInt(fo.coolKelvin, 2000, 7000)) bad('kelvins are whole numbers 2000 to 7000')
   for (const n of [fo.nightFrom, fo.nightTo]) {
     if (!isObj(n) || !isRgb(n.rgb) || !isInt(n.percent, 1, 100)) bad('a night color is rgb [r, g, b] 0 to 255 and a percent 1 to 100')
@@ -91,7 +96,9 @@ export function mergeSchedule(base: LightSchedule, patch: unknown, lights?: read
   const night = (n: { rgb: RGB; percent: number }) => ({ rgb: [...n.rgb] as RGB, percent: n.percent })
   return {
     version: 1,
-    sunrise: { on: sr.on as boolean, entity: sr.entity as string, weekday: sr.weekday as string, weekend: sr.weekend as string, minutes: sr.minutes as number },
+    sunrise: { on: sr.on as boolean, entity: sr.entity as string, weekday: sr.weekday as string, weekend: sr.weekend as string, minutes: sr.minutes as number,
+      endKelvin: sr.endKelvin as number,
+    },
     follow: {
       on: fo.on as boolean, warmKelvin: fo.warmKelvin as number, coolKelvin: fo.coolKelvin as number,
       nightFrom: night(fo.nightFrom as LightSchedule['follow']['nightFrom']), nightTo: night(fo.nightTo as LightSchedule['follow']['nightTo']),
@@ -131,7 +138,7 @@ export function defaultSunrise(s: LightSchedule, date: string, light: string): S
   const start = hmBefore(end, s.sunrise.minutes)
   if (!start) return null
   try {
-    return checkSunrise({ version: SUNRISE_VERSION, entity: s.sunrise.entity, light, date, start, end, armed: `${start}:00`, ...DEFAULT_RAMP, kind: 'default' })
+    return checkSunrise({ version: SUNRISE_VERSION, entity: s.sunrise.entity, light, date, start, end, armed: `${start}:00`, ...DEFAULT_RAMP, toKelvin: s.sunrise.endKelvin, kind: 'default' })
   } catch {
     return null
   }

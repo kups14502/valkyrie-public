@@ -85,7 +85,7 @@ const BASE_SCREENS: ScreenDef[] = [
   // session's terminal, filling the screen (no corner button over it); the badge counts tabs done and not opened
   { id: 'desk', label: 'Desk', Component: Desk, floor: 'faint', foot: false, badge: DeskBadge },
   // list screens keep the floor faint so rows never sit on bright dots; AI > Usage holds every account's 5h and week windows
-  { id: 'ai', label: 'AI', subs: [{ id: 'sessions', label: 'Sessions' }, { id: 'projects', label: 'Projects' }, { id: 'usage', label: 'Usage' }], Component: Claude, floor: 'faint' },
+  { id: 'ai', label: 'AI', subs: [{ id: 'sessions', label: 'Sessions' }, { id: 'projects', label: 'Projects' }, { id: 'usage', label: 'Usage' }], defaultSub: 'usage', Component: Claude, floor: (sub) => (sub === 'usage' ? false : 'faint') },
   // Lights draws its own full-page 3D floor under the room
   { id: 'lights', label: 'Lights', Component: Lights, floor: false },
   {

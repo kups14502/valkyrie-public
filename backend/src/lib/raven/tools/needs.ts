@@ -57,8 +57,8 @@ export function registerNeedsTools(server: McpServer, ctx: RavenToolCtx): void {
       + `(at most ${NEED_TITLE_MAX} characters), what he must do ("Send the laptop quote to the client?"). area: a work area by its key or name, `
       + 'personal, server, or an agent\'s own area. kind: reply (a client waits on his answer), decision (a yes or no, a purchase answer), approve '
       + '(a "send it", a go-ahead), look (something to see), appointment (a confirmed time). Answers its id. One already open with the same title in '
-      + 'the same area answers its id instead of a second row. Every row added is sent to him once by itself, the way notify sends (work to his mail, '
-      + 'the rest to his For you DM): never notify it as well. Proposal cards waiting on him, feature asks and tickets that need him are on the list '
+      + 'the same area answers its id instead of a second row. Every row added is sent to him once by itself, the way notify sends (always his For you DM, '
+      + 'never mail): never notify it as well. Proposal cards waiting on him, feature asks and tickets that need him are on the list '
       + `by themselves: never add those. detail: at most ${NEED_PROSE_MAX} characters of your own words, plus a whole draft (${NEED_DETAIL_MAX} in all). ` + DRAFT,
     inputSchema: {
       title: z.string().min(3).max(NEED_TITLE_MAX),
@@ -67,7 +67,7 @@ export function registerNeedsTools(server: McpServer, ctx: RavenToolCtx): void {
       kind: z.enum(KINDS),
       due: z.string().max(16).optional().describe(DUE),
       ref: z.union([z.string().max(1000), z.number().int().positive()]).optional().describe(REF),
-      urgent: z.boolean().optional().describe('work that cannot wait for his mail: it goes to the For you DM instead'),
+      urgent: z.boolean().optional().describe('marks it urgent in the For you DM (every row goes there; nothing is mailed)'),
       images: imagesSchema,
     },
   }, (a) => toolRun(async () => {
@@ -75,7 +75,7 @@ export function registerNeedsTools(server: McpServer, ctx: RavenToolCtx): void {
     const r = addNeed({ title: a.title, detail: a.detail, area: a.area, kind: a.kind, due: a.due, ref: a.ref })
     if (r.added) {
       ctx.acted()
-      // every row you add reaches him once, by the notify routing (work by mail, the rest in the For you DM)
+      // every row you add reaches him once, in the For you DM (never mail)
       let told: unknown
       try {
         told = await notifyBrendon({
@@ -91,11 +91,11 @@ export function registerNeedsTools(server: McpServer, ctx: RavenToolCtx): void {
   }))
 
   server.registerTool('notify', {
-    description: 'Tell Brendon something that needs his reply, his attention or his eyes, as one item apart from this thread. Work (area a work area) '
-      + 'goes to his work mail; urgent work and everything else to his "Raven: For you" DM, the only thing that buzzes his phone. '
+    description: 'Tell Brendon something that needs his reply, his attention or his eyes, as one item apart from this thread. Every area, urgent '
+      + 'or not, goes to his "Raven: For you" DM, the only thing that buzzes his phone; Valkyrie never mails him. '
       + `title: one short plain line (at most ${NOTIFY_TITLE_MAX} characters), what it is or what he must do. text: the detail (at most `
-      + `${NOTIFY_PROSE_MAX} characters of your own words, plus a whole draft, ${NOTIFY_TEXT_MAX} in all). area: a work area by key or name, personal, server, or an agent's own area. urgent: only for work `
-      + 'that cannot wait for his mail. ref: what a tap opens (the thread message, a proposal card, an app path). The same title in the same area goes '
+      + `${NOTIFY_PROSE_MAX} characters of your own words, plus a whole draft, ${NOTIFY_TEXT_MAX} in all). area: a work area by key or name, personal, server, or an agent's own area. urgent: only for what `
+      + 'cannot wait (it is marked Urgent). ref: what a tap opens (the thread message, a proposal card, an app path). The same title in the same area goes '
       + 'once in 24 hours. needs_add tells him by itself: do not notify a row you just added. ' + DRAFT,
     inputSchema: {
       title: z.string().min(3).max(NOTIFY_TITLE_MAX),
@@ -113,7 +113,7 @@ export function registerNeedsTools(server: McpServer, ctx: RavenToolCtx): void {
   }))
 
   server.registerTool('notify_log', {
-    description: 'What notify sent lately, newest first: when (ET), where (mail or the For you DM), the result (sent, queued for thor, duplicate, failed).',
+    description: 'What notify sent lately, newest first: when (ET), where (the For you DM; mail only on rows before 2026-12-14), the result (sent, queued for thor, duplicate, failed).',
     inputSchema: { limit: z.number().int().min(1).max(100).optional() },
   }, (a) => toolRun(() => notifyLog(a.limit ?? 20).map((r) => ({
     id: r.id, at: ago(Date.now() - Date.parse(r.at)), title: r.title, area: r.area, route: r.route, result: r.result, ...(r.detail ? { detail: r.detail } : {}),

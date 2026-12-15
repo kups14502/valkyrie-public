@@ -72,6 +72,11 @@ export const remoteLabel = (): string => `${THOR_USER}@${THOR_HOST}`
 // The Desk's Recover all reopens every closed, not done session at once (21 on
 // 2026-11-20, beside 7 open), so the cap sits well above a normal day's count.
 export const MAX_SESSIONS = 32
+// What counts toward MAX_SESSIONS: the panes whose program still runs. An
+// ended pane (remain-on-exit kept it after its ssh dropped, as every thor pane
+// does when thor restarts) runs nothing, and the Sessions page no longer lists
+// one whose conversation has its own row, so it must not block a new pane.
+export const runningPanes = (rows: ReadonlyArray<{ dead: boolean }>): number => rows.filter((s) => !s.dead).length
 // Session names are minted here and are the only name a client may hand back,
 // so they are deliberately boring. Anything else on this socket is neither
 // listed nor attachable through the API.
@@ -944,10 +949,10 @@ export async function createSession(o: CreateOpts): Promise<string> {
     : { dir: homedir(), argv: sshArgs(remoteCommand(o)) }
 
   await ensureServer()
-  const open = await listSessions()
-  if (open.length >= MAX_SESSIONS) {
+  const open = runningPanes(await listSessions())
+  if (open >= MAX_SESSIONS) {
     throw Object.assign(
-      new Error(`${open.length} sessions already open (max ${MAX_SESSIONS}) — close one first`),
+      new Error(`${open} sessions already open (max ${MAX_SESSIONS}) — close one first`),
       { status: 409 },
     )
   }

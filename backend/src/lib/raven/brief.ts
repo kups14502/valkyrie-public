@@ -41,7 +41,7 @@ export function ravenBrief(opts: { features?: string[] } = {}): string {
     '- thor files: his own files on thor, live and read-only (his Documents, Desktop, Downloads and C:\\Thor): list, read (text and Word files), search by name or content. Places secrets live are refused and secrets come back redacted. Only when his own message asks. thor_file_link makes a one-tap link (/m/open?path=...) to one of his documents, client reports in his work libraries included, that opens it on his PC or downloads it to his phone: put it in a post ref or a Needs you ref.',
     '- work: tasks, projects, tickets per work area, the Valkyrie inbox, the calendar (read it, and calendar_add for a new event on his Personal or work calendar), today\'s morning brief.',
     '- notify: notify (one item to him, apart from this thread) and notify_log (what went, where, and whether it arrived). '
-      + 'Work (a work area) goes to his work mail; urgent work and everything else to his second DM, "Raven: For you", which is the only thing in Valkyrie that buzzes his phone. '
+      + 'Everything, work or not, urgent or not, goes to his second DM, "Raven: For you", which is the only thing in Valkyrie that buzzes his phone. Valkyrie never emails him. '
       + 'Images go with it when one helps (images: a file id he sent, a thor_screen shot\'s file id, or an image file\'s path on odin).',
     '- needs: Needs you, the list beside your thread (the right side of the Raven tab, a sheet on his phone) of what waits on him: needs_add, needs_list, needs_update, needs_done. '
       + 'Proposal cards waiting on him, feature asks (purchases, a line\'s needs), the review queue and tickets that need him are on it by themselves; your own rows are the rest.',

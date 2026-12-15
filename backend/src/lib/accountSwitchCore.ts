@@ -376,6 +376,10 @@ export function decide(i: DecideInput): Decision {
 // name is "session limit" (five_hour), "weekly limit" (seven_day), "Opus
 // limit", "Sonnet limit", "Fable limit" (seven_day_overage_included), or plain
 // "limit" in headless runs; some paths say "You've reached your" instead.
+// From 2.1.345 the five_hour window is "5-hour limit" ("You've hit your 5-hour
+// limit · resets 4:06am (America/New_York)") and reads as session; 2.1.346
+// still says "weekly limit". Both recorded on the switcher rig 2026-12-13,
+// with the automatic continue armed and without it.
 // Another account fixes every one of those. "usage credit limit", "fast limit"
 // and "team's shared budget" are not account limits, so they never match.
 // With extra usage on and the org's monthly spend used up (2.1.280,
@@ -386,14 +390,15 @@ export function decide(i: DecideInput): Decision {
 // fixes it. The spend line without a window is the org's budget alone.
 // Continue-Stopped.ps1 on thor carries a copy of this and the pane patterns
 // below; scripts/fixtures/pane-screens.json keeps the two in step.
-const LIMIT_RE = /You[’']ve (?:hit|reached) your (?:(session|weekly|Opus|Sonnet|Fable) )?limit\b/
-const SPEND_RE = /You[’']ve (?:hit|reached) your org[’']s monthly spend limit\b.*\byour (session|weekly|Opus|Sonnet|Fable) limit resets\b/
+const LIMIT_RE = /You[’']ve (?:hit|reached) your (?:(session|5-hour|weekly|Opus|Sonnet|Fable) )?limit\b/
+const SPEND_RE = /You[’']ve (?:hit|reached) your org[’']s monthly spend limit\b.*\byour (session|5-hour|weekly|Opus|Sonnet|Fable) limit resets\b/
 
 export function classifyLimitText(text: string | null | undefined): LimitKind | null {
   const s = String(text ?? '')
   const m = LIMIT_RE.exec(s) ?? SPEND_RE.exec(s)
   if (!m) return null
   const k = (m[1] ?? '').toLowerCase()
+  if (k === '5-hour') return 'session'
   return k === 'session' || k === 'weekly' || k === 'opus' || k === 'sonnet' || k === 'fable' ? k : 'generic'
 }
 
@@ -528,6 +533,27 @@ export function paneLimitState(screen: string): PaneVerdict {
   if (!promptEmpty) return { ...base, nudge: false, why: 'prompt holds typed text' }
   return { ...base, nudge: true, why: armed ? 'armed at the limit, prompt empty' : 'stopped on the limit, prompt empty' }
 }
+
+/**
+ * A named session draws its name into the rule over the prompt ("──── Crewtastrophe ─"), and the prompt check
+ * (paneLimitState) wants a bare rule there: the name comes out first. Raven's session tools
+ * (raven/tools/outside.ts, sessions.ts) and the switcher's nudge (nudgeVerdict) read panes through it.
+ */
+export function plainRules(screen: string): string {
+  // [ \t], never \s: \s takes a newline, and the rule, the prompt line and the rule under it would read as one titled rule.
+  // A titled rule as wide as the pane comes back from capture-pane -J glued to the prompt line under it
+  // ("──── Backup-Runbooks ─> ", a pane on thor seen 2026-12-02): the name comes out there too, and paneLimitState
+  // splits the bare rule from the prompt as it does for an untitled one. The rule need not start its line: a full-width
+  // row over it (the idle hint "new task? /clear to save 274.4k tokens", 2026-12-03) can be glued on in front.
+  return screen.replace(/(─{8,})[ \t]+[^─\n]{1,80}?[ \t]+(─+)(?=[ \t]*$|[❯>])/gm, (_m, a: string, b: string) => `${a}${'─'.repeat(Math.max(8, b.length))}`)
+}
+
+/**
+ * The nudge's verdict on a pane read without its dim text (terminal/tmux.ts capturePaneUndimmed): the read Raven's
+ * session tools make before they type (raven/tools/sessions.ts readyToType). Read raw, a named pane had no prompt box
+ * under its titled rule, so one that stopped on a limit was never continued; and a dim prompt suggestion read as typed text.
+ */
+export const nudgeVerdict = (undimmed: string): PaneVerdict => paneLimitState(plainRules(undimmed))
 
 // ----------------------------------------------------------- credentials --
 

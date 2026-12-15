@@ -151,7 +151,8 @@ export type RavenMain = { target: string; label: string; pane: string | null; st
  * status: the first sentence of its newest answer, when short. state: null when thor's board is not answering for a
  * window on thor (absent from an older API); lastAt: its last activity.
  */
-export type RavenWatch = { pane: string; label: string; sessionId: string; since: string; title?: string; status?: string; state?: 'working' | 'idle' | 'closed' | null; lastAt?: string }
+/** waiting: what an idle session waits on, as Raven noted it ("Waiting on Anna: sign-in Tue"): shown in place of Idle. */
+export type RavenWatch = { pane: string; label: string; sessionId: string; since: string; title?: string; status?: string; waiting?: string; state?: 'working' | 'idle' | 'closed' | null; lastAt?: string }
 /**
  * One proposal waiting on Brendon (backend routes/raven.ts waitingView): its title, the ticket number or the mail
  * subject, when it was made, and the thread message that holds its card (null when none does).

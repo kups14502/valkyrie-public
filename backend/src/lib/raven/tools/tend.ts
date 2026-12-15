@@ -6,6 +6,7 @@ import { wakeRavenWith } from '../hooks.js'
 import type { RavenToolCtx } from '../types.js'
 import { sessionCheck } from './sessions.js'
 import { clip, et, RavenToolError, toolRun } from './util.js'
+import { listWatches, setWaiting, WAITING_MAX } from './watch.js'
 
 // Tending: a session Raven keeps going on its own. Brendon, 2026-11-23 (Raven
 // thread #950): his 24/7 Crewtastrophe session runs overnight, and it pauses on
@@ -55,14 +56,23 @@ export async function setTend(session: string, opts: { every?: number; note?: st
   return t
 }
 
-export function dropTend(session: string): boolean {
+/** A tend named by its conversation id, a fragment of its label, or the pane its watch is on. */
+function names(t: Tend, session: string): boolean {
   const s = session.trim().toLowerCase()
+  if (!s) return false
+  return t.session.toLowerCase() === s || t.label.toLowerCase().includes(s) || listWatches().some((w) => w.key.toLowerCase() === s && w.sessionId === t.session)
+}
+
+export function dropTend(session: string): boolean {
   const list = listTends()
-  const keep = list.filter((t) => t.session.toLowerCase() !== s && !t.label.toLowerCase().includes(s))
+  const keep = list.filter((t) => !names(t, session))
   if (keep.length === list.length) return false
   saveTends(keep)
   return true
 }
+
+/** The waiting note on a tended session's watch (watch.ts setWaiting), '' when none. */
+const waitingOf = (session: string): string => listWatches().find((w) => w.sessionId === session || w.key === session)?.waiting ?? ''
 
 let ticking = false
 
@@ -93,7 +103,8 @@ async function tick(): Promise<void> {
         }
       }
       if (!c.alive) drop.add(t.session)
-      wakeRavenWith('session_tend', { ...c, session: t.session, every: t.every, note: t.note, ...(switcher ? { switcher } : {}), checkedAt: et(now) })
+      const waiting = waitingOf(t.session)
+      wakeRavenWith('session_tend', { ...c, session: t.session, every: t.every, note: t.note, ...(waiting ? { waiting } : {}), ...(switcher ? { switcher } : {}), checkedAt: et(now) })
     }
     const fresh = listTends()
     for (const f of fresh) {
@@ -121,7 +132,7 @@ export function startTender(): void {
 export function tendsSnapshot(): string {
   const list = listTends()
   if (!list.length) return ''
-  return ['Sessions you tend (a check wakes you on each):', ...list.map((t) => `- ${t.label} (${t.session}): every ${t.every} min since ${et(t.since)}, next ${et(t.nextAt)}${t.note ? `, note: ${clip(t.note, 160)}` : ''}`)].join('\n')
+  return ['Sessions you tend (a check wakes you on each):', ...list.map((t) => `- ${t.label} (${t.session}): every ${t.every} min since ${et(t.since)}, next ${et(t.nextAt)}${t.note ? `, note: ${clip(t.note, 160)}` : ''}${waitingOf(t.session) ? `, card note: "${waitingOf(t.session)}"` : ''}`)].join('\n')
 }
 
 export function registerTendTools(server: McpServer, _ctx: RavenToolCtx): void {
@@ -129,11 +140,26 @@ export function registerTendTools(server: McpServer, _ctx: RavenToolCtx): void {
     description: 'Keep a Claude session going on your own: every `minutes` (default 15) you are woken with where it stands (working or idle, its last '
       + 'answer, an open prompt, a usage limit and what the account switcher says). On each check you decide: nothing while it works; answer a '
       + 'prompt that blocks it (session_keys); "continue" it (session_send) once a usage limit has passed or the switcher moved to an account with '
-      + 'room; clear a popup on thor that holds it (thor_windows, thor_button). note is what Brendon wants from it. on false stops tending.',
-    inputSchema: { session: z.string().max(120), on: z.boolean(), minutes: z.number().int().min(5).max(120).optional(), note: z.string().max(500).optional() },
+      + 'room; clear a popup on thor that holds it (thor_windows, thor_button). note is what Brendon wants from it. on false stops tending. '
+      + 'waiting is the short line his Watching card shows in place of Idle while it waits on a person or a long job (at most '
+      + `${WAITING_MAX} characters, e.g. "Waiting on Anna: sign-in Tue 12/15", "Waiting on game runner: round 14"): set it whenever a check finds it idle `
+      + 'because it waits on someone or something, change it when that changes, and send an empty string once it no longer waits. session_stop and session_done clear it.',
+    inputSchema: {
+      session: z.string().max(120), on: z.boolean(), minutes: z.number().int().min(5).max(120).optional(), note: z.string().max(500).optional(),
+      waiting: z.string().max(200).optional(),
+    },
   }, (a) => toolRun(async () => {
-    if (!a.on) return dropTend(a.session) ? { tending: false, session: a.session } : `${a.session} was not tended.`
+    if (!a.on) {
+      if (a.waiting !== undefined) for (const t of listTends().filter((x) => names(x, a.session))) setWaiting({ sessionId: t.session }, a.waiting)
+      return dropTend(a.session) ? { tending: false, session: a.session } : `${a.session} was not tended.`
+    }
     const t = await setTend(a.session, { every: a.minutes, note: a.note })
-    return { tending: true, session: t.label, sessionId: t.session, every: t.every }
+    // the card shows a watched session: one not watched has nowhere to show the note
+    const shown = a.waiting === undefined ? -1 : setWaiting({ sessionId: t.session }, a.waiting)
+    const waiting = waitingOf(t.session)
+    return {
+      tending: true, session: t.label, sessionId: t.session, every: t.every, ...(waiting ? { waiting } : {}),
+      ...(shown === 0 && a.waiting ? { note: 'not on Watching, so no card shows the waiting note: session_watch it first' } : {}),
+    }
   }))
 }

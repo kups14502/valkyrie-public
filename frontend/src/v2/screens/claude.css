@@ -1205,59 +1205,227 @@ html[data-motion='reduced'] .vc-strip { animation: vl-fade .12s linear both; }
   .vc-undo, .vc-fab, .vc-selbar, .vc-strip { animation: vl-fade .12s linear both; }
 }
 
-/* ---------- AI > Usage: the hottest account's windows, then every account ---------- */
+/* ---------- AI > Usage: the look ChatGPT designed on 2026-12-14 (~/valkyrie-design/ai-usage-20261214) ----------
+   One centered column of flat panels: a full-width headline (who thor is on, its 5h and week), every Claude
+   account as a two-line row with its resets under each meter, ChatGPT's week, then the switcher. Solid meters,
+   no glow on text, the accent kept for live values and the red for 85% and over.
+   phone < 700 px, iPad 700-1099 px, desktop >= 1100 px. */
 
-.vc-usage { display: flex; flex-direction: column; gap: 10px; padding: 8px 12px 14px 10px; }
-.vc-u-head { display: flex; align-items: center; gap: 7px; min-width: 0; min-height: 22px; }
+.vc-usage {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 100%;
+  max-width: 560px;
+  margin: 0 auto;
+  padding: 16px 12px 80px;
+  font-variant-numeric: tabular-nums;
+  font-variant-ligatures: none;
+}
+/* flat panels: 1 px outline, 6 px corners, no chamfer */
+.vc-usage .vl-panel { clip-path: none; border-radius: 6px; padding: 12px; border: 1px solid var(--panel-line); background: var(--panel-fill); }
+.vc-usage .vl-panel::before, .vc-usage .vl-panel::after { display: none; }
+
+/* section header: icon, caps label, the count on the right, one rule under it */
+.vc-u-head { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 36px; }
 .vc-u-head > .vl-icon { flex: none; }
-.vc-u-label { flex: none; font-size: 11px; line-height: 16px; font-weight: 700; letter-spacing: .16em; text-transform: uppercase; color: var(--fg); }
-.vc-u-head .vc-fresh { flex: none; }
-.vc-u-count { margin-left: auto; font-size: 11px; color: var(--text); white-space: nowrap; }
+.vc-usage .vl-panel > .vc-u-head:not(.vc-u-who) { margin: -4px 0 0; padding-bottom: 6px; border-bottom: 1px solid var(--line-strong); }
+.vc-u-label { flex: none; font-size: 12px; line-height: 16px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; color: color-mix(in srgb, var(--fg) 90%, transparent); }
+.vc-u-head .vc-fresh { flex: none; margin-left: auto; }
+.vc-u-count { margin-left: auto; font-size: 12px; color: var(--dim); white-space: nowrap; }
 .vc-u-count em { font-style: normal; color: var(--acc2); }
-.vc-u-big { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; margin-top: 8px; }
-.vc-u-meter { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.vc-u-mlabel { display: flex; align-items: center; gap: 5px; font-size: 11px; line-height: 15px; color: var(--dim); }
-.vc-u-meter > b { font-size: 34px; line-height: 38px; font-weight: 600; letter-spacing: -.02em; color: var(--ink-hi); text-shadow: var(--num-glow); }
-.vc-u-meter > b small { font-size: 14px; font-weight: 500; color: var(--dim); margin-left: 2px; letter-spacing: 0; text-shadow: none; }
-.vc-u-meter > b[data-high] { color: var(--acc2); text-shadow: 0 0 12px color-mix(in srgb, var(--acc2) 55%, transparent); }
-.vc-u-meter .vl-bar { margin-top: 3px; }
-.vc-u-meter > em { margin-top: 3px; font-style: normal; font-size: 11px; line-height: 14px; color: var(--dim); white-space: nowrap; }
-.vc-u-empty { display: flex; align-items: center; gap: 7px; padding: 10px 0 4px; font-size: 12px; line-height: 16px; color: var(--dim); }
+.vc-acct-hot { font-style: normal; font-size: 11px; letter-spacing: .04em; text-transform: uppercase; color: var(--dim); }
+
+/* ---- the headline ---- */
+.vc-usage .vc-u-top { padding: 14px; border-color: var(--line-strong); box-shadow: inset 4px 0 0 var(--fg); }
+.vc-u-who { flex-wrap: wrap; row-gap: 2px; padding-left: 4px; }
+.vc-u-who .vc-acct { min-width: 0; font-size: 20px; line-height: 26px; font-weight: 700; letter-spacing: -.04em; color: var(--text); text-shadow: none; }
+.vc-u-big { display: grid; grid-template-columns: 1fr 1fr; gap: 0; margin-top: 12px; padding-left: 4px; }
+.vc-u-meter { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.vc-u-meter + .vc-u-meter { padding-left: 14px; margin-left: 14px; border-left: 1px solid var(--line); }
+.vc-u-mlabel { display: flex; align-items: center; gap: 6px; font-size: 11px; line-height: 14px; font-weight: 600; letter-spacing: .09em; text-transform: uppercase; color: var(--dim); }
+.vc-u-mlabel .vl-icon { display: none; }
+.vc-u-meter > b { font-size: 40px; line-height: 1; font-weight: 700; letter-spacing: -.055em; color: var(--fg); text-shadow: 0 0 8px color-mix(in srgb, var(--fg) 25%, transparent); }
+.vc-u-meter > b small { margin-left: 1px; font-size: 23px; font-weight: 600; letter-spacing: -.03em; color: inherit; text-shadow: none; }
+.vc-u-meter > b[data-high] { color: var(--acc2); text-shadow: 0 0 8px color-mix(in srgb, var(--acc2) 25%, transparent); }
+.vc-u-meter > em { font-style: normal; font-size: 12px; line-height: 16px; color: var(--dim); }
+.vc-u-empty { display: flex; align-items: center; gap: 8px; padding: 10px 0 4px; font-size: 12px; line-height: 16px; color: var(--dim); }
 .vc-u-empty[data-failed] { color: color-mix(in srgb, var(--acc2) 85%, var(--text)); }
 
+/* ---- solid meters: an outlined track, ticks at 25/50/75, a flat fill; red from 85% ---- */
+.vc-usage .vl-bar { height: 5px; min-width: 0; }
+.vc-usage .vl-bar-track {
+  inset: 0;
+  border: 1px solid color-mix(in srgb, var(--fg) var(--line-a), transparent);
+  border-radius: 1px;
+  --tk: color-mix(in srgb, var(--faint) 65%, transparent);
+  background:
+    linear-gradient(var(--tk), var(--tk)) 25% 50% / 1px 100% no-repeat,
+    linear-gradient(var(--tk), var(--tk)) 50% 50% / 1px 100% no-repeat,
+    linear-gradient(var(--tk), var(--tk)) 75% 50% / 1px 100% no-repeat,
+    color-mix(in srgb, var(--faint) 35%, transparent);
+}
+.vc-usage .vl-bar-fill { inset: 0; height: auto; border-radius: 1px; background: var(--tone); }
+.vc-usage .vl-bar-head { display: none; }
+.vc-usage .vc-u-meter .vl-bar { height: 8px; }
+
+/* ---- account rows (Claude, and ChatGPT below): name and email, then a cell per window ---- */
 .vc-u-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 76px 76px;
-  align-items: center;
-  gap: 12px;
-  min-height: 40px;
-  padding: 4px 0;
-  font-size: 12.5px;
-  border-top: 1px solid var(--line);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-areas: 'name name';
+  align-items: start;
+  gap: 8px 0;
+  margin: 0 -8px;
+  padding: 10px 8px;
+  border-top: 1px solid color-mix(in srgb, var(--fg) calc(var(--line-a) * .75), transparent);
+  font-size: 14px;
 }
-.vc-u-cols { min-height: 20px; padding: 2px 0 0; margin-top: 4px; border-top: 0; font-size: 10px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; color: var(--dim); }
-.vc-u-cols > span + span { text-align: right; }
-.vc-u-name { display: flex; flex-direction: column; min-width: 0; line-height: 16px; color: var(--text); }
-.vc-u-name em { font-style: normal; font-size: 10.5px; line-height: 13px; color: var(--dim); }
-/* the 5h and week resets: one line when it fits, the week drops under the 5h when it does not */
-.vc-u-resets { display: flex; flex-wrap: wrap; column-gap: 1.5ch; }
-.vc-u-resets > span { white-space: nowrap; }
-/* the sign-in address under an account, with a copy button; kept on one compact line */
-.vc-u-email { display: flex; align-items: center; gap: 4px; min-width: 0; font-size: 10.5px; line-height: 14px; color: var(--dim); }
-.vc-u-email > span { min-width: 0; }
-.vc-u-copy { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; margin: -3px 0; border-radius: 5px; color: var(--dim); }
+.vc-u-cols + .vc-u-row, .vc-usage .vc-u-head + .vc-u-row { border-top: 0; }
+.vc-u-cols { display: none; }
+.vc-u-name { grid-area: name; display: grid; grid-template-columns: minmax(0, max-content) 1fr; align-items: center; gap: 2px 0; min-width: 0; line-height: 18px; color: var(--text); }
+.vc-u-name > :not(.vl-ellipsis):not(.vc-u-active) { grid-column: 1 / -1; }
+.vc-u-name > .vl-ellipsis { font-size: 14px; font-weight: 600; letter-spacing: -.02em; }
+.vc-u-name em { font-style: normal; font-size: 12px; line-height: 16px; color: var(--dim); }
+.vc-u-name em.vc-u-note { color: color-mix(in srgb, var(--acc2) 80%, var(--text)); }
+.vc-u-active { justify-self: start; display: inline-block; margin-left: 8px; padding: 0 5px; border: 1px solid var(--fg); border-radius: 2px; font-style: normal; font-size: 11px; line-height: 15px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--fg); vertical-align: 1px; }
+.vc-u-row[data-top] { background: color-mix(in srgb, var(--fg) 5%, transparent); box-shadow: inset 3px 0 0 var(--fg); }
+.vc-u-row[data-dead] .vc-u-name > span { color: var(--acc2); }
+.vc-u-row[data-old] .vc-u-cell { opacity: .55; }
+@media (hover: hover) { .vc-u-row:not(.vc-u-cols):not([data-top]):hover { background: color-mix(in srgb, var(--fg) 4%, transparent); } }
+/* the sign-in address with a copy button */
+.vc-u-email { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 12px; line-height: 16px; letter-spacing: -.015em; color: var(--dim); }
+.vc-u-email > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vc-u-copy { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; margin: -3px 0; border-radius: 4px; color: var(--dim); }
 .vc-u-copy[data-pressed] { background: color-mix(in srgb, var(--fg) 14%, transparent); }
 .vc-u-copy:hover .vl-icon { color: var(--fg); }
-/* "busiest" tag when the headline falls back to the hottest account */
-.vc-acct-hot { font-style: normal; font-size: 10px; letter-spacing: .04em; text-transform: uppercase; color: var(--dim); }
-/* the account the big meters show: its name in the accent */
-.vc-u-row[data-top] .vc-u-name > span { color: var(--fg); text-shadow: var(--text-glow); }
-.vc-u-cell { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.vc-u-cell b { font-size: 13px; line-height: 15px; font-weight: 600; text-align: right; color: var(--ink-hi); }
+/* a window: label and percent, the meter, the reset under it (phone); bar then percent, reset under (wide) */
+.vc-u-cell {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: 'k pct' 'bar bar' 'reset reset';
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+}
+.vc-u-cell + .vc-u-cell { margin-left: 12px; padding-left: 12px; border-left: 1px solid var(--line); }
+.vc-u-k { grid-area: k; font-style: normal; font-size: 11px; line-height: 14px; font-weight: 600; letter-spacing: .09em; text-transform: uppercase; color: var(--dim); }
+.vc-u-cell b { grid-area: pct; font-size: 15px; line-height: 18px; font-weight: 700; letter-spacing: -.025em; text-align: right; color: var(--fg); }
 .vc-u-cell b[data-high] { color: var(--acc2); }
-.vc-u-cell .vl-bar { min-width: 0; height: 9px; }
-.vc-u-dead { grid-column: span 2; display: flex; align-items: center; justify-content: flex-end; gap: 6px; font-weight: 600; color: var(--acc2); }
-.vc-u-row[data-dead] .vc-u-name > span { color: var(--acc2); }
+.vc-u-cell .vl-bar { grid-area: bar; }
+.vc-u-reset { grid-area: reset; font-style: normal; font-size: 12px; line-height: 16px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vc-u-dead { grid-column: 1 / -1; display: flex; align-items: center; gap: 6px; font-weight: 600; color: var(--acc2); }
+
+/* ChatGPT on a plan with no 5-hour window: the name on the left, the week on the right, its reset under both */
+.vc-u-row[data-one] { grid-template-columns: minmax(0, 1fr) 140px; grid-template-areas: 'name k' 'name bar' 'reset reset'; row-gap: 6px; column-gap: 12px; }
+.vc-u-row[data-one] .vc-u-cell { display: contents; }
+.vc-u-row[data-one] .vc-u-k { grid-area: k; align-self: end; }
+.vc-u-row[data-one] .vc-u-cell b { grid-area: k; justify-self: end; }
+.vc-u-row[data-one] .vl-bar { grid-area: bar; }
+.vc-u-row[data-one] .vc-u-reset { grid-area: reset; }
+
+/* ---- the switcher below (Accounts.tsx), in the same look ---- */
+.vc-usage .va { display: flex; flex-direction: column; gap: 12px; }
+.vc-usage .va-toggle-track { width: 42px; height: 22px; border-radius: 2px; }
+.vc-usage .va-toggle-track > i { top: 3px; left: 3px; width: 14px; height: 14px; border-radius: 1px; }
+.vc-usage .va-toggle[data-on] .va-toggle-track { box-shadow: 0 0 8px color-mix(in srgb, var(--fg) 20%, transparent); }
+.vc-usage .va-toggle[data-on] .va-toggle-track > i { transform: translateX(20px); }
+.vc-usage .va-toggle[data-on] .va-toggle-state { text-shadow: none; }
+.vc-usage .va-auto-rows { flex-direction: column; align-items: stretch; gap: 0; }
+.vc-usage .va-auto-rows > * + * { border-top: 1px solid color-mix(in srgb, var(--fg) calc(var(--line-a) * .75), transparent); }
+.vc-usage .va-thr-step { width: 32px; height: 32px; border-radius: 3px; }
+.vc-usage .va-thr-value { font-size: 22px; font-weight: 700; text-shadow: none; color: var(--fg); }
+.vc-usage .va-now > b { font-size: 22px; line-height: 28px; font-weight: 700; letter-spacing: -.035em; color: var(--text); text-shadow: none; }
+.vc-usage .va-now > em { font-size: 12px; line-height: 16px; }
+.vc-usage .va-switch { min-height: 36px; border-radius: 3px; }
+/* sign-ins: a compact table; Disable and Renew are text actions, not boxes */
+.vc-usage .va-acct-row { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: 'name btn' 'mail mail' 'state state'; row-gap: 2px; min-height: 0; padding: 10px 0 8px; }
+.vc-usage .va-acct-name { font-size: 14px; line-height: 18px; font-weight: 600; letter-spacing: -.02em; }
+.vc-usage .va-acct-mail { font-size: 12px; line-height: 16px; letter-spacing: -.015em; }
+.vc-usage .va-acct-state { font-size: 12px; line-height: 16px; }
+.vc-usage .va-acct-msg { padding: 0 0 8px; font-size: 12px; line-height: 16px; }
+.vc-usage .va-acct-btns { gap: 12px; }
+.vc-usage .va-signins .vl-btn-line { min-width: 0; min-height: 32px; padding: 0 6px; border: 0; background: none; box-shadow: none; font-size: 13px; color: var(--text); }
+.vc-usage .va-signins .vl-btn-line:not(:disabled):hover { color: var(--fg); text-decoration: underline; text-underline-offset: 3px; }
+.vc-usage .va-signins .vl-btn-line:focus-visible { outline: 1px solid var(--line-strong); outline-offset: 2px; }
+.vc-usage .va-signins .va-pool[data-off] { color: var(--acc2); }
+.vc-usage .va-signins .va-resign[data-armed] { color: var(--hot); }
+/* the last switches: time and host, the move, then why */
+.vc-usage .va-hist-row { grid-template-columns: minmax(0, 1fr); gap: 2px; min-height: 0; padding: 8px 0; font-size: 12px; }
+.vc-usage .va-hist-when { font-size: 12px; line-height: 16px; }
+.vc-usage .va-hist-what { line-height: 18px; color: color-mix(in srgb, var(--text) 90%, transparent); }
+.vc-usage .va-hist-what em { font-size: 12px; line-height: 16px; }
+.vc-usage .va-acct, .vc-usage .va-hist-row { border-top-color: color-mix(in srgb, var(--fg) calc(var(--line-a) * .75), transparent); }
+
+/* ---- iPad and up: tables with column heads, the windows beside the name ---- */
+@media (min-width: 700px) {
+  .vc-usage { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; max-width: 1000px; padding: 20px 20px 64px; }
+  .vc-usage > * { grid-column: 1 / -1; }
+  .vc-usage .vl-panel { padding: 14px 16px; }
+  .vc-usage .vc-u-top { display: grid; grid-template-columns: 32fr 68fr; align-items: stretch; padding: 18px; min-height: 148px; }
+  .vc-u-who { flex-direction: column; flex-wrap: nowrap; align-items: flex-start; justify-content: center; gap: 4px; padding: 0 18px 0 6px; }
+  .vc-u-who > .vl-icon { display: none; }
+  .vc-u-who .vc-acct { font-size: 28px; line-height: 34px; }
+  .vc-u-who .vc-fresh { margin-left: 0; }
+  .vc-u-big { margin: 0; padding: 0 0 0 18px; border-left: 1px solid var(--line); align-content: center; }
+  .vc-u-meter + .vc-u-meter { padding-left: 18px; margin-left: 18px; }
+  .vc-u-meter > b { font-size: 46px; }
+  .vc-u-meter > b small { font-size: 26px; }
+
+  .vc-u-row { grid-template-columns: 44fr 28fr 28fr; grid-template-areas: 'name c1 c2'; column-gap: 20px; align-items: center; padding: 8px 8px; min-height: 60px; }
+  .vc-u-cols { display: grid; min-height: 26px; padding: 4px 8px; align-items: end; border-top: 0; border-bottom: 1px solid var(--line-strong); font-size: 11px; font-weight: 600; letter-spacing: .09em; text-transform: uppercase; color: var(--dim); }
+  .vc-u-cols > span:nth-child(2) { grid-area: c1; }
+  .vc-u-cols > span:nth-child(3) { grid-area: c2; }
+  .vc-u-name { grid-area: name; }
+  .vc-u-cell { grid-template-columns: minmax(0, 1fr) 48px; grid-template-areas: 'bar pct' 'reset reset'; gap: 6px 12px; }
+  .vc-u-cell + .vc-u-cell { margin: 0; padding: 0; border: 0; }
+  .vc-u-k { display: none; }
+  .vc-u-row[data-one] .vc-u-reset { align-self: center; }
+  .vc-u-row[data-one] { grid-template-columns: 44fr 28fr 28fr; grid-template-rows: auto auto; grid-template-areas: 'name reset k' 'name reset bar'; row-gap: 6px; }
+  .vc-u-row[data-one] .vc-u-k { display: block; }
+  .vc-u-cols[data-one] { display: none; }
+
+  .vc-usage .va { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .vc-usage .va > * { grid-column: 1 / -1; }
+  .vc-usage .va > .va-host { grid-column: auto; }
+  .vc-usage .va-auto-rows { flex-direction: row; align-items: center; gap: 0 24px; }
+  .vc-usage .va-auto-rows > * + * { border-top: 0; padding-left: 24px; border-left: 1px solid color-mix(in srgb, var(--fg) calc(var(--line-a) * .75), transparent); }
+  .vc-usage .va-acct-row { grid-template-columns: 42fr 36fr 22fr; grid-template-areas: 'name state btn' 'mail state btn'; column-gap: 16px; }
+  .vc-usage .va-acct-btns { justify-content: flex-end; }
+  .vc-usage .va-hist-row { grid-template-columns: 25fr 75fr; column-gap: 16px; align-items: center; }
+}
+
+/* ---- desktop: wider margins, bigger headline, sign-ins and the log as one-line tables ---- */
+@media (min-width: 1100px) {
+  .vc-usage { max-width: 1344px; gap: 16px; padding: 24px 32px 64px; }
+  .vc-usage .vl-panel { padding: 16px 20px; }
+  .vc-usage .vc-u-top { grid-template-columns: 34fr 66fr; padding: 24px; min-height: 164px; }
+  .vc-u-who .vc-acct { font-size: 36px; line-height: 42px; }
+  .vc-u-big { padding-left: 24px; }
+  .vc-u-meter + .vc-u-meter { padding-left: 24px; margin-left: 24px; }
+  .vc-u-meter > b { font-size: 56px; }
+  .vc-u-meter > b small { font-size: 32px; }
+  .vc-u-meter > em { font-size: 13px; }
+  .vc-u-label { font-size: 13px; }
+  .vc-u-row { grid-template-columns: 42fr 29fr 29fr; min-height: 56px; column-gap: 24px; }
+  .vc-u-cols { min-height: 26px; }
+  .vc-u-row[data-one] { grid-template-columns: 42fr 29fr 29fr; }
+  .vc-u-name > .vl-ellipsis { font-size: 15px; }
+  .vc-u-email, .vc-u-reset, .vc-u-name em { font-size: 13px; }
+  .vc-u-cell b { font-size: 16px; }
+  .vc-usage .va { gap: 16px; }
+  .vc-usage .va-now > b { font-size: 24px; line-height: 30px; }
+  .vc-usage .va-acct-row { grid-template-columns: 22fr 32fr 28fr 18fr; grid-template-areas: 'name mail state btn'; min-height: 40px; padding: 6px 0; }
+  .vc-usage .va-acct-msg { margin-top: -6px; padding: 0 0 6px; }
+  .vc-usage .va-hist-row { grid-template-columns: 20fr 80fr; min-height: 36px; padding: 6px 0; }
+  .vc-usage .va-hist-what { display: grid; grid-template-columns: 37fr 63fr; column-gap: 16px; align-items: center; }
+  .vc-usage .va-hist-when, .vc-usage .va-hist-what { font-size: 13px; }
+}
+/* landscape phone: short */
+@media (min-width: 700px) and (max-height: 480px) {
+  .vc-usage { padding-top: 8px; }
+  .vc-u-meter > b { font-size: 34px; }
+}
 
 /* ---------- wide layouts ---------- */
 
@@ -1274,14 +1442,7 @@ html[data-motion='reduced'] .vc-strip { animation: vl-fade .12s linear both; }
   .vc-counts { flex-wrap: wrap; row-gap: 6px; }
   .vc-stat.vl-panel { flex: 1; min-width: 0; }
   .vc-fresh { order: 2; flex-basis: 100%; margin-left: 0; }
-  .vc-u-head .vc-fresh { order: 0; flex-basis: auto; margin-left: auto; }
-  .vc-usage {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr);
-    gap: 12px 18px;
-    align-items: start;
-    padding: 12px 20px 18px 12px;
-  }
+  .vc-u-head .vc-fresh { order: 0; flex-basis: auto; }
 }
 /* landscape phone: short, keep the side column inside the visible height */
 @media (min-width: 640px) and (max-height: 480px) {
@@ -1295,9 +1456,6 @@ html[data-motion='reduced'] .vc-strip { animation: vl-fade .12s linear both; }
   .vc-front, .vc-prow { min-height: 46px; padding-top: 5px; padding-bottom: 5px; }
   .vc-ghead { min-height: 30px; }
   .vc-main { gap: 8px; }
-  .vc-usage { padding-top: 6px; }
-  .vc-u-meter > b { font-size: 28px; line-height: 32px; }
-  .vc-u-row { min-height: 36px; padding: 2px 0; }
 }
 @media (min-width: 1200px) {
   .vc {
@@ -1311,9 +1469,6 @@ html[data-motion='reduced'] .vc-strip { animation: vl-fade .12s linear both; }
   .vc[data-detail] { grid-template-columns: 260px minmax(0, 600px) minmax(0, 460px); column-gap: 28px; }
   .vc-side { top: 26px; }
   .vc-stat b { font-size: 28px; line-height: 32px; }
-  .vc-usage { grid-template-columns: minmax(0, 460px) minmax(0, 640px); justify-content: center; gap: 14px 28px; padding-top: 26px; }
-  .vc-u-meter > b { font-size: 42px; line-height: 46px; }
-  .vc-u-row { grid-template-columns: minmax(0, 1fr) 96px 96px; }
 }
 
 /* a refused write, inline where a sheet's backdrop covers the toasts */

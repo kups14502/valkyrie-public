@@ -130,7 +130,7 @@ function ForYouList() {
               </header>
               {f?.parts?.length
                 ? <DraftParts parts={f.parts} className="fy-detail" />
-                : detail && <Markdown className="rv-md fy-detail">{detail}</Markdown>}
+                : detail && <Markdown className="rv-md fy-detail" tap>{detail}</Markdown>}
               {m.meta.files && m.meta.files.length > 0 && <RavenFiles files={m.meta.files} />}
               {f?.note && <p className="fy-note">{f.note}</p>}
               {href && (

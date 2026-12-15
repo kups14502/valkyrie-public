@@ -39,6 +39,13 @@
 .rv-use[data-fit='tight'] > .rv-use-w .rv-use-long { display: none; }
 .rv-use[data-fit='tight'] > .rv-use-w .rv-use-short { display: inline; }
 
+/* ChatGPT, after a thin rule, only at fit xl (RavenUsage renders it only then); its own short labels stay hidden */
+.rv-use-gpt { flex: none; display: inline-flex; align-items: center; gap: 12px; padding-left: 12px; border-left: 1px solid var(--line); }
+.rv-use-gpt .rv-use-short { display: none; }
+.rv-use-gpt[data-old] > .rv-use-w { opacity: .55; }
+.rv-use-gpt > .rv-use-acct { font-weight: 600; }
+.rv-use-gpt[data-short] { gap: 7px; padding-left: 10px; }
+
 /* in the row: the status keeps only its text's width and the strip follows it, taking up the room that used to sit
    empty after the status; its auto right margin keeps the buttons at the right end. place() leaves the status at least
    its first word, so the strip never shrinks: the status gives way (its ellipsis) instead. */

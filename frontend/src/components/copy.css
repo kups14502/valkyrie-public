@@ -49,12 +49,27 @@
 }
 
 /* inline code copies itself: a pointer, a faint lift on hover, "Copied" over it for a moment */
-.cp-code { position: relative; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+/* an email address or a phone number in Raven's words (TapCopy) copies itself the same way: the accent color with a
+   dotted underline, so it reads as something to tap but not as a link that opens Mail */
+.cp-code, .cp-tap { position: relative; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.cp-tap {
+  color: var(--color-accent, var(--fg, currentColor));
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+  border-radius: 3px;
+  /* one piece that moves to the next line whole (so "Copied" sits over it, not over a split half), breaking inside
+     only when it is wider than the line */
+  display: inline-block;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
 @media (hover: hover) and (pointer: fine) {
-  .cp-code:hover { background: color-mix(in srgb, var(--fg, #fff) 12%, transparent); }
+  .cp-code:hover, .cp-tap:hover { background: color-mix(in srgb, var(--fg, #fff) 12%, transparent); }
 }
 .cp-code[data-state='ok']::after,
-.cp-code[data-state='fail']::after {
+.cp-code[data-state='fail']::after,
+.cp-tap[data-state='ok']::after,
+.cp-tap[data-state='fail']::after {
   content: 'Copied';
   position: absolute;
   bottom: calc(100% + 4px);
@@ -75,4 +90,4 @@
   pointer-events: none;
   z-index: 2;
 }
-.cp-code[data-state='fail']::after { content: 'Could not copy'; background: var(--hot, #f66); }
+.cp-code[data-state='fail']::after, .cp-tap[data-state='fail']::after { content: 'Could not copy'; background: var(--hot, #f66); }

@@ -5,7 +5,8 @@ import './copy.css'
 
 // The small copy buttons on Raven's lines (a whole line, a code block, a quote) and the tap-to-copy inline
 // code inside them. A button turns into a check with "Copied" for 1.5 s; on a screen with a mouse it shows on
-// hover and on keyboard focus, on a touch screen it is always there (copy.css).
+// hover and on keyboard focus, on a touch screen it is always there (copy.css). An email address or a phone number
+// in Raven's words copies itself on a tap too (TapCopy).
 
 type State = 'idle' | 'ok' | 'fail'
 const HOLD_MS = 1500
@@ -50,19 +51,34 @@ export function CopyButton({ text, label, className }: { text: () => string; lab
  * with cursor: pointer on it (copy.css).
  */
 export function TapCode({ className, children }: { className?: string; children: ReactNode }) {
+  return <TapCopy as="code" className={`cp-code${className ? ` ${className}` : ''}`}>{children}</TapCopy>
+}
+
+/**
+ * Text that copies itself on a tap, the way inline code does: an email address or a phone number in Raven's
+ * words (components/Markdown.tsx). `text` is what lands on the clipboard (the address alone, never the ** around
+ * it or the period after it); without it, what the element shows.
+ */
+export function TapCopy({ as: Tag = 'span', text, className, children }: {
+  as?: 'span' | 'code'
+  text?: string
+  className?: string
+  children: ReactNode
+}) {
   const [state, run] = useCopied()
   const go = (el: HTMLElement) => {
-    if (el.closest('a')) return
+    if (el.parentElement?.closest('a')) return
     const sel = window.getSelection()
     if (sel && !sel.isCollapsed && sel.containsNode(el, true)) return
-    void run(el.textContent ?? '')
+    void run(text ?? el.textContent ?? '')
   }
   return (
-    <code
-      className={`cp-code${className ? ` ${className}` : ''}`}
+    <Tag
+      className={className ?? 'cp-tap'}
       data-state={state}
+      data-copy={text}
       title="Copy"
-      onClick={(e) => { e.stopPropagation(); go(e.currentTarget) }}
-    >{children}</code>
+      onClick={(e) => { e.stopPropagation(); e.preventDefault(); go(e.currentTarget) }}
+    >{children}</Tag>
   )
 }

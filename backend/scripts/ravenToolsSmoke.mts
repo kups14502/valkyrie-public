@@ -17,6 +17,7 @@ import path from 'node:path'
 import { homedir } from 'node:os'
 import { isDeepStrictEqual } from 'node:util'
 import express from 'express'
+import { withFixes } from './fixtures/sunriseFixes.mts'
 import type { TranscriptEntry, TranscriptPage } from '../src/terminal/transcript.ts'
 import type { TermSession } from '../src/terminal/tmux.ts'
 
@@ -174,12 +175,12 @@ api.delete('/api/lights/sunrise/:id', (q, r) => {
 const schedulePosts: Record<string, any>[] = []
 let scheduleAnswer: { status: number; body: unknown } | null = null
 const scheduleView = () => ({
-  schedule: { version: 1, sunrise: { on: true, entity: 'light.dresser', weekday: '09:00', weekend: '10:00', minutes: 30 },
+  schedule: { version: 1, sunrise: { on: true, entity: 'light.dresser', weekday: '09:00', weekend: '10:00', minutes: 30, endKelvin: 3000 },
     follow: { on: true, warmKelvin: 2200, coolKelvin: 6500, nightFrom: { rgb: [255, 140, 40], percent: 100 }, nightTo: { rgb: [255, 0, 0], percent: 10 } },
     sleep: { on: true, weeknight: '01:00', weekend: '02:00' } },
   sunrise: { on: true, light: 'Bedroom', words: 'Bedroom, 30-minute ramp ending 9:00 AM ET Mon-Fri and 10:00 AM ET Sat-Sun', mornings: [
     { date: '2026-11-29', light: 'Bedroom', default: { start: '09:30', end: '10:00' }, runs: 'a one-time sunrise in its place', set: { start: '11:15', end: '11:45', kind: 'one-time' } },
-    { date: '2026-11-30', light: 'Bedroom', default: { start: '08:30', end: '09:00' }, runs: 'the default', set: { start: '08:30', end: '09:00', kind: 'default' } },
+    { date: '2026-11-30', light: 'Bedroom', default: { start: '08:30', end: '09:00', from: '1% 2200K', to: '100% 3000K' }, runs: 'the default', set: { start: '08:30', end: '09:00', kind: 'default' } },
   ] },
   follow: { on: true, running: true, now: { mode: 'night', percent: 62, rgb: [255, 104, 30], bedtime: '2026-11-30T06:00:00.000Z' },
     sun: { up: false, sunrise: '2026-11-29T11:58:13.000Z', sunset: '2026-11-28T21:30:17.000Z' },
@@ -290,6 +291,7 @@ const cliMod = await import('../src/lib/claudeCli.ts')
 const schedMod = await import('../src/lib/raven/schedule.ts')
 const backlogMod = await import('../src/lib/raven/backlog.ts')
 const filesMod = await import('../src/lib/raven/files.ts')
+const tendMod = await import('../src/lib/raven/tools/tend.ts')
 const screens = JSON.parse(fs.readFileSync(new URL('./fixtures/pane-screens.json', import.meta.url), 'utf8')).screens as { name: string; screen: string }[]
 const screen = (name: string) => screens.find((s) => s.name === name)!.screen
 
@@ -980,7 +982,7 @@ agents.syncRoster()
   const built = sunriseMod.buildSunrise(live, { stepS: 15, settleS: 60, windowEnd: '11:05:00' })
   const { variables, ...rest } = built
   check('sunrise: the builder makes the live Bedroom automation exactly, plus only its facts block',
-    isDeepStrictEqual(rest, fixture) && isDeepStrictEqual(variables, { sunrise: live }), rest)
+    isDeepStrictEqual(rest, withFixes(fixture)) && isDeepStrictEqual(variables, { sunrise: live }), rest)
   check('sunrise: with the defaults too', isDeepStrictEqual(sunriseMod.buildSunrise(live), built))
 
   // light_sunrise
@@ -1112,7 +1114,7 @@ agents.syncRoster()
     && /^on: lights that are on get a white that moves with the sun/.test(sch.followSun), sch)
   check('lights: today the one-time sunrise in the default\'s place, tomorrow the default', isDeepStrictEqual(sch?.mornings, [
     { date: '2026-11-29', default: 'Sun, Nov 29, 9:30 to 10:00 AM ET', runs: 'a one-time sunrise in its place', oneTime: 'Sun, Nov 29, 11:15 to 11:45 AM ET' },
-    { date: '2026-11-30', default: 'Mon, Nov 30, 8:30 to 9:00 AM ET', runs: 'the default' },
+    { date: '2026-11-30', default: 'Mon, Nov 30, 8:30 to 9:00 AM ET, 1% 2200K up to 100% 3000K', runs: 'the default' },
   ]), sch?.mornings)
   check('lights: each light\'s follow state, a pause with its time', isDeepStrictEqual(sch?.lights?.[0], { name: 'Office lamp', follow: 'paused', pausedSince: 'Sat, Nov 28, 8:00 PM ET', why: 'set by hand' }), sch?.lights)
 
@@ -1120,6 +1122,10 @@ agents.syncRoster()
   r = await call('light_schedule', { sunriseWeekday: '8:30', sleepWeekend: '02:30', followSun: 'on' })
   check('light_schedule: posts only what changes, the times made HH:mm', !r.isError && isDeepStrictEqual(schedulePosts.at(-1), { sunrise: { weekday: '08:30' }, follow: { on: true }, sleep: { weekend: '02:30' } })
     && acted === before + 1 && r.json?.changed === true && !!r.json.schedule?.defaultSunrise, { post: schedulePosts.at(-1), r })
+  r = await call('light_schedule', { sunriseEndKelvin: 3000 })
+  check('light_schedule: the sunrise\'s end kelvin', !r.isError && isDeepStrictEqual(schedulePosts.at(-1), { sunrise: { endKelvin: 3000 }, follow: {}, sleep: {} }), schedulePosts.at(-1))
+  r = await call('light_schedule', { sunriseEndKelvin: 9000 })
+  check('light_schedule: an end kelvin past 7000 is refused', r.isError, r)
   r = await call('light_schedule', { sunrise: 'off', sleep: 'off' })
   check('light_schedule: on and off', isDeepStrictEqual(schedulePosts.at(-1), { sunrise: { on: false }, follow: {}, sleep: { on: false } }), schedulePosts.at(-1))
   const posts = schedulePosts.length
@@ -2276,6 +2282,35 @@ agents.syncRoster()
   check('job: kept, it is not closed 16 minutes after its answer', !closed.length && !!watch.getWatch(job.pane) && !killed.includes(job.pane), closed)
   check('card: kept, its background wait still reads Working', (await card(job.pane))?.state === 'working')
 
+  // what it waits on (14 minutes, so the hold ends where the 30-minute one above did) (2026-12-15: a kept job waiting on Anna to sign in read "Idle"): Working wins while its wait shows on the pane
+  r = await call('session_keep', { session: job.pane, minutes: 14, waiting: 'the odin release' }, false)
+  check('session_keep: waiting sets the card note, worded "Waiting on ..."', !r.isError && r.json.waiting === 'Waiting on the odin release'
+    && watch.getWatch(job.pane)?.waiting === 'Waiting on the odin release', r)
+  let c = await card(job.pane)
+  check('card: a background wait still reads Working, the note rides along', c?.state === 'working' && c?.waiting === 'Waiting on the odin release', c)
+  screensBy.set(job.pane, [IDLE])
+  clock += 6_000
+  c = await card(job.pane)
+  check('card: idle with nothing on its pane, it carries the note for the card to show in place of Idle', c?.state === 'idle' && c?.waiting === 'Waiting on the odin release', c)
+  check('snapshot: the note is on its line for Raven', /card note: "Waiting on the odin release"/.test(await tools.ravenSnapshot()))
+  r = await call('session_keep', { session: job.pane, minutes: 14, waiting: 'Waiting for Anna to sign in on Tue 12/15 and open Chrome, so the bookmark check can run and report back' }, false)
+  const long = watch.getWatch(job.pane)?.waiting ?? ''
+  check('session_keep: a note that already says waiting is kept as written, clipped to 80', long.startsWith('Waiting for Anna to sign in') && long.length === 80 && long.endsWith('…'), long)
+  r = await call('session_keep', { session: job.pane, minutes: 14 }, false)
+  check('session_keep: without waiting, the note stays', r.json.waiting === long, r)
+  r = await call('session_keep', { session: job.pane, minutes: 14, waiting: '  ' }, false)
+  check('session_keep: an empty waiting clears it', !r.isError && r.json.waiting === undefined && !watch.getWatch(job.pane)?.waiting && !(await card(job.pane))?.waiting, r)
+  // session_tend sets it the same way, by the session's conversation id
+  r = await call('session_tend', { session: job.pane, on: true, minutes: 60, waiting: 'game runner: round 14' }, false)
+  check('session_tend: waiting sets the card note', !r.isError && r.json.waiting === 'Waiting on game runner: round 14' && (await card(job.pane))?.waiting === 'Waiting on game runner: round 14', r)
+  check('session_tend: its snapshot line has the note', /card note: "Waiting on game runner: round 14"/.test(tendMod.tendsSnapshot()), tendMod.tendsSnapshot())
+  r = await call('session_tend', { session: job.pane, on: true, minutes: 60 }, false)
+  check('session_tend: a tend changed without waiting keeps the note', r.json.waiting === 'Waiting on game runner: round 14', r)
+  r = await call('session_tend', { session: job.pane, on: false, waiting: '' }, false)
+  check('session_tend: off with an empty waiting clears it', !r.isError && r.json.tending === false && !watch.getWatch(job.pane)?.waiting, r)
+  screensBy.set(job.pane, [LEFTOVER])
+  clock += 6_000
+
   // the final report, with its poll left running behind it
   await answer(job, 'I shipped v0.3.211. It gives the iPad the desktop dashboard layout and it is live now.')
   check('job: the final report wakes Raven too', wakes.length === 2 && wakes[1].payload.job === true && /I shipped v0\.3\.211/.test(JSON.stringify(wakes[1].payload.said)), wakes)
@@ -2302,6 +2337,9 @@ agents.syncRoster()
   // without a keep, no background work: closed 15 minutes after the answer
   const plain = await start('Rotate the backup keys')
   await answer(plain, 'The backup keys are rotated and the old ones are revoked.')
+  watch.setWaiting({ pane: plain.pane }, 'the key vault sync')
+  r = await call('session_done', { session: plain.pane }, false)
+  check('session_done: done clears the waiting note', !r.isError && !watch.getWatch(plain.pane)?.waiting, watch.getWatch(plain.pane))
   closed = await step(15 * MIN)
   check('auto-close: a job quiet 15 minutes with nothing left running closes too', closed.includes(plain.pane) && doneMarks.includes(plain.sid), closed)
 

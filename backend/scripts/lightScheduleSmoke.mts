@@ -32,7 +32,14 @@ const ny = (date: string, hm: string) => sr.nyInstant(date, hm)
 {
   const mon = ls.defaultSunrise(S, '2026-11-30', 'Bedroom')
   check('default: Monday ends 9:00, 30 minutes, the one-time ramp, kind default', !!mon && mon.start === '08:30' && mon.end === '09:00' && mon.armed === '08:30:00'
-    && mon.kind === 'default' && mon.entity === 'light.dresser' && mon.fromPercent === 1 && mon.toPercent === 100 && mon.fromKelvin === 2200 && mon.toKelvin === 6500, mon)
+    && mon.kind === 'default' && mon.entity === 'light.dresser' && mon.fromPercent === 1 && mon.toPercent === 100 && mon.fromKelvin === 2200 && mon.toKelvin === 3000, mon)
+  check('default: ends on 3000K, a warm yellow (2026-12-15), and the schedule says so', S.sunrise.endKelvin === 3000, S.sunrise)
+  const cool = ls.mergeSchedule(S, { sunrise: { endKelvin: 6500 } })
+  check('default: endKelvin can be changed, the start stays 1% 2200K', ls.defaultSunrise(cool, '2026-11-30', 'Bedroom')?.toKelvin === 6500
+    && ls.defaultSunrise(cool, '2026-11-30', 'Bedroom')?.fromKelvin === 2200 && cool.sunrise.weekday === '09:00', cool.sunrise)
+  const oldStored = JSON.stringify({ ...S, sunrise: { on: true, entity: 'light.dresser', weekday: '09:00', weekend: '10:00', minutes: 30 } })
+  check('default: a schedule stored before endKelvin keeps its times and ends on 3000K', ls.scheduleOf(oldStored).sunrise.endKelvin === 3000
+    && ls.scheduleOf(oldStored).sunrise.minutes === 30, ls.scheduleOf(oldStored).sunrise)
   const sun = ls.defaultSunrise(S, '2026-11-29', 'Bedroom')
   const sat = ls.defaultSunrise(S, '2026-12-05', 'Bedroom')
   check('default: Saturday and Sunday end 10:00', sun?.start === '09:30' && sun.end === '10:00' && sat?.end === '10:00', [sun, sat])
@@ -53,6 +60,8 @@ const ny = (date: string, hm: string) => sr.nyInstant(date, hm)
     ['a sleep time in the evening', { sleep: { weeknight: '23:00' } }, /after midnight/],
     ['an on that is not true or false', { follow: { on: 'yes' } }, /true or false/],
     ['an unknown light', { sunrise: { entity: 'light.garage' } }, /not one of the lights/],
+    ['an end kelvin of 9000', { sunrise: { endKelvin: 9000 } }, /end kelvin/],
+    ['an end kelvin that is not a number', { sunrise: { endKelvin: 'warm' } }, /end kelvin/],
   ]
   for (const [what, patch, want] of refuse) {
     let msg = ''
@@ -650,6 +659,24 @@ const req = async (method: string, p: string, body?: unknown) => {
     && sr.sunriseOf(configs.get(tid))?.end === tomorrowDefault.end, { body: r.body, config: configs.get(tid) })
   check('schedule: today\'s one-time sunrise stays, no default over it', sr.sunriseOf(configs.get(sr.sunriseId('Bedroom', today)))?.start === '23:00'
     && !sr.sunriseOf(configs.get(sr.sunriseId('Bedroom', today)))?.kind, configs.get(sr.sunriseId('Bedroom', today)))
+  check('schedule: tomorrow\'s default runs 1% 2200K up to 100% 3000K', isDeepStrictEqual(
+    (({ fromPercent, fromKelvin, toPercent, toKelvin }) => ({ fromPercent, fromKelvin, toPercent, toKelvin }))(sr.sunriseOf(configs.get(tid))!),
+    { fromPercent: 1, fromKelvin: 2200, toPercent: 100, toKelvin: 3000 }), sr.sunriseOf(configs.get(tid)))
+  check('schedule: the view says the ramp, each morning\'s default too', /ramp from 1% 2200K to 100% 3000K, ending/.test(r.body?.sunrise?.words ?? '')
+    && r.body.sunrise.mornings.find((m: any) => m.date === tomorrow)?.default?.to === '100% 3000K', r.body?.sunrise)
+
+  // a default an older build saved (ending on 6500K) is saved again by the standing pass as the schedule makes it now;
+  // today's one-time sunrise (its own 6500K) is left as it is, and a default that already matches is not saved again
+  configs.set(tid, { ...sr.buildSunrise({ ...tomorrowDefault, toKelvin: 6500 }), id: tid })
+  const todayOne = configs.get(sr.sunriseId('Bedroom', today))
+  let failedStanding = await route.ensureStanding()
+  check('standing: an old 6500K default is rebuilt at 3000K, nothing else', failedStanding.length === 0 && sr.sunriseOf(configs.get(tid))?.toKelvin === 3000
+    && sr.sunriseOf(configs.get(tid))?.kind === 'default' && sr.sunriseOf(configs.get(tid))?.start === tomorrowDefault.start
+    && configs.get(sr.sunriseId('Bedroom', today)) === todayOne && sr.sunriseOf(todayOne)?.toKelvin === 6500, { failedStanding, c: sr.sunriseOf(configs.get(tid)) })
+  const settled = configs.get(tid)
+  failedStanding = await route.ensureStanding()
+  check('standing: a default that matches is left alone', failedStanding.length === 0 && configs.get(tid) === settled, failedStanding)
+
   check('schedule: the sleep automation in HA', isDeepStrictEqual(ls.sleepFactsOf(configs.get(ls.SLEEP_ID)), { version: 1, weeknight: '01:00', weekend: '02:00', lights: ['light.office_lamp', 'light.dresser', 'light.nightsand', 'light.tv_strip', 'light.kitche_light'] }), configs.get(ls.SLEEP_ID))
   const mornings = r.body?.sunrise?.mornings ?? []
   check('schedule: the coming mornings say what runs', mornings.find((m: any) => m.date === tomorrow)?.runs === 'the default'

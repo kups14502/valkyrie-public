@@ -996,8 +996,9 @@ function AccountRow({ a, s, run, inSetup, busy, now }: { a: AcctVM; s: SwitchVM;
       <div className="va-acct-row">
         <span className="va-acct-name">
           <span className="vl-ellipsis">{a.label}{where.length ? <i className="va-on">{where.join(' + ')}</i> : null}</span>
-          <em className="vl-ellipsis">{[a.email, !a.inPool && 'disabled: never switched to'].filter(Boolean).join(' · ')}</em>
         </span>
+        {/* its own column on a wide screen, under the name on a phone */}
+        <em className="va-acct-mail vl-ellipsis">{[a.email, !a.inPool && 'disabled: never switched to'].filter(Boolean).join(' · ')}</em>
         <span className="va-acct-state" data-s={a.signIn}>
           {need && <Icon name="alert" size={13} tone="acc2" glow />}
           {good && <Icon name="done" size={12} tone="dim" />}

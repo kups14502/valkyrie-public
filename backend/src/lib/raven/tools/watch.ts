@@ -124,6 +124,8 @@ export type Watch = {
   relayedAt?: number
   /** ms: session_keep holds the auto-close (and a background wait's Working) until then */
   keepUntil?: number
+  /** what it waits on, from session_keep or session_tend ("Waiting on Anna: sign-in Tue"): the card shows it in place of Idle */
+  waiting?: string
 }
 
 /**
@@ -287,6 +289,37 @@ export function keepWatch(key: string, until: number): boolean {
   w.keepUntil = until
   saveWatches(list)
   return true
+}
+
+// The waiting note. Brendon, 2026-12-15: a kept job waiting on Anna to sign in,
+// and one whose game runner works in the background (a timer on thor, nothing
+// on the pane's screen), both read "Idle" on the Watching card. Raven sets a
+// short note with session_keep or session_tend (`waiting`); while the session
+// is idle the card shows it instead of Idle. '' clears it; session_done clears
+// it, and session_stop takes the watch, note and all, away.
+export const WAITING_MAX = 80
+
+/** The note as the card shows it: one line, "Waiting on ..." unless it already says waiting, at most WAITING_MAX. '' clears. */
+export function waitingText(text: string): string {
+  const t = flat(text ?? '')
+  if (!t) return ''
+  return clip(/^waiting\b/i.test(t) ? t : `Waiting on ${t}`, WAITING_MAX)
+}
+
+/** Sets (or with '' clears) the waiting note on the watches of a pane or a conversation id. The number of watches changed. */
+export function setWaiting(match: { pane?: string; sessionId?: string }, text: string): number {
+  const note = waitingText(text)
+  const list = listWatches()
+  let n = 0
+  for (const w of list) {
+    if (!((match.pane && w.key === match.pane) || (match.sessionId && w.sessionId === match.sessionId))) continue
+    if ((w.waiting ?? '') === note) { n++; continue }
+    if (note) w.waiting = note
+    else delete w.waiting
+    n++
+  }
+  if (n) saveWatches(list)
+  return n
 }
 
 export function removeWatch(key: string): boolean {

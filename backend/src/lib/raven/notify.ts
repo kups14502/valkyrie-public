@@ -1,12 +1,10 @@
 import { openDb } from '../db.js'
 // first, so agents.sqlite is opened with its schema before this file adds tables to it
-import { addMessage, getChannel, getKv, nowIso, queueAction, setKv, upsertChannel, type Ref } from '../agentsStore.js'
-import { workConf } from '../workConfig.js'
-import { kickThor } from '../thorMail.js'
+import { addMessage, getChannel, getKv, nowIso, setKv, upsertChannel, type Ref } from '../agentsStore.js'
 import { pushToAll, type PushPayload, type PushResult } from '../../routes/push.js'
 import { areaLabel, needsView, openOf, parseArea, parseRef, NeedsError } from './needs.js'
-import { getRavenFile, imageSize, RavenFileError, ravenFilesFor, saveImageFromPath, sendableImage } from './files.js'
-import { draftCardMailHtml, draftPartsOf, hasDraft, proseOf, splitDrafts } from './draftBox.js'
+import { getRavenFile, RavenFileError, ravenFilesFor, saveImageFromPath } from './files.js'
+import { draftPartsOf, hasDraft, proseOf } from './draftBox.js'
 import { FOR_YOU_CHANNEL, FOR_YOU_NAME, RAVEN_ID, type ForYouMeta, type RavenFile } from './types.js'
 
 // "Raven: For you" (Brendon, 2026-12-11, thread #4036): "whenever you need me to reply to something, or something
@@ -20,13 +18,11 @@ import { FOR_YOU_CHANNEL, FOR_YOU_NAME, RAVEN_ID, type ForYouMeta, type RavenFil
 //   the auto watcher below   each proposal card and feature ask that lands on Needs you by itself, once
 //   task reminders           a timed task coming due (lib/taskReminders.ts), straight to the DM
 //
-// Where it goes:
-//   a work area (a franchise in work-agents.json), not urgent                 -> mail to his own work mailbox: a
-//       mail_new action thor's Work-Bridge claims and sends with clientmail.ps1 Send-ClientNew, from and to the
-//       mailOut address, app-only Graph in his work tenant (the certificate never leaves thor; its send ledger
-//       refuses the same mail twice in 24 h). No Cc. Mail that thor reports failed comes to the DM instead.
-//   a work area, urgent; anything else                                     -> one message in the For you DM,
-//       and a push: the only push that still reaches the phone in push mode 'foryou' (routes/push.ts).
+// Where it goes (Brendon, 2026-12-14: "Brendon must never get email from Valkyrie again"):
+//   every area, urgent or not                                              -> one message in the For you DM, and a
+//       push: the only push that still reaches the phone in push mode 'foryou' (routes/push.ts).
+//   the DM post itself fails                                               -> the push alone, still never mail.
+// Nothing here sends mail. Client mail goes only through the proposal send paths (lib/agentActions.ts).
 // The same title in the same area goes once in 24 h: the check and the log row are one transaction, and a check that
 // cannot run sends nothing (fail closed). Every call is logged in raven_notify (what, where, when, result).
 
@@ -67,6 +63,7 @@ const DUP_MS = 24 * 3_600_000
 const KEEP_LOG_MS = 90 * 86_400_000
 const SEEDED = 'raven:notify:auto-seeded'
 
+/** 'email' only on old log rows (before 2026-12-14); nothing routes there now */
 export type NotifyRoute = 'dm' | 'email'
 export type NotifySource = 'raven' | 'needs' | 'auto' | 'reminder'
 export type NotifyInput = {
@@ -92,7 +89,6 @@ type LogRow = {
 }
 
 export const NOTIFY_IMAGES_MAX = 4
-const MAIL_IMAGES_BYTES = 3.5 * 1024 * 1024
 
 /** The images as stored files, in order: an id is checked, a path on odin is copied in. Refused (nothing sent) when one is not an image. */
 export async function resolveImages(list: string[] | undefined): Promise<RavenFile[]> {
@@ -139,27 +135,11 @@ const same = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
 const ET = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit' })
 const etStamp = (ms = Date.now()) => `${ET.format(ms).replace(',', '')} ET`
 
-/** The app's own origin on the tailnet (TAILNET_ORIGINS in .env), for a link in mail: the Raven DMs are tailnet only. */
-export function appOrigin(): string {
-  const tail = (process.env.TAILNET_ORIGINS ?? '').split(',').map((x) => x.trim().replace(/\/+$/, '')).find((x) => /^https:\/\/[a-z0-9.-]+\.ts\.net$/.test(x))
-  return tail || (process.env.VALKYRIE_PUBLIC_URL || '').replace(/\/+$/, '')
-}
-
-const absolute = (open: string) => (/^https:\/\//.test(open) ? open : `${appOrigin()}${open}`)
-
 // ------------------------------------------------------------ route ----
 
-/** A work area: one of the franchises in work-agents.json (his day job). */
-export const isWorkArea = (area: string): boolean => workConf().franchises.some((f) => f.key === area)
-
-/** His own work mailbox: what thor's send path sends from (work-agents.json mailOut.from). */
-export function workMailbox(): string {
-  const a = (workConf().mailOut.from || '').trim().toLowerCase()
-  return /^[^\s@<>,;]+@[^\s@<>,;]+\.[a-z]{2,}$/i.test(a) ? a : ''
-}
-
-export function routeFor(area: string, urgent: boolean): NotifyRoute {
-  return isWorkArea(area) && !urgent ? 'email' : 'dm'
+/** Always the For you DM, every area, urgent or not: Valkyrie never mails Brendon (2026-12-14). */
+export function routeFor(_area: string, _urgent: boolean): 'dm' {
+  return 'dm'
 }
 
 // ------------------------------------------------------------- the DM ----
@@ -204,6 +184,17 @@ async function postDm(log: Item, note?: string)
   return { messageId: m.id, push }
 }
 
+/** When the DM post fails: the push by itself, opening the item's link. Never mail. */
+async function pushAlone(log: Item, why: string): Promise<PushResult> {
+  return pushToAll({
+    title: `${log.urgent ? 'Urgent: ' : ''}${log.title}`.slice(0, 80),
+    body: firstLine(proseOf(log.text)) || `${areaLabel(log.area)}: tap to open`,
+    tag: `foryou-n${log.id}`,
+    url: log.open && /^\/m\//.test(log.open) ? log.open : '/m/raven?needs=1',
+    forYou: true,
+  }).catch((e: Error) => ({ ok: false, sent: 0, failed: 0, removed: 0, detail: `${e.message.slice(0, 120)} (after DM: ${why.slice(0, 60)})` }) as PushResult)
+}
+
 function openLabel(open: string): string {
   if (/^\/m\/raven\?.*prop=/.test(open)) return 'Open the card'
   if (/^\/m\/raven\?.*msg=/.test(open)) return 'Open in the thread'
@@ -212,67 +203,7 @@ function openLabel(open: string): string {
   return 'Open'
 }
 
-// ------------------------------------------------------------ the mail ----
-
-const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
-
-type MailImage = { name: string; contentType: string; contentBytes: string; contentId: string; width: number }
-
-/**
- * The mail as simple HTML for the send path's Outlook normalizer: Raven's words one <p> a paragraph (it turns them into
- * spaced blocks), each draft as its own bordered card with his sign-off and signature inside it (draftBox.ts), each
- * image inline by cid:, then a small footer under a rule: Raven, the link and the time. No blank lines between blocks
- * (it refuses those). The mail itself carries no signature: it is Raven's note to him (thor sends it with none).
- */
-function mailBody(log: { title: string; text: string; area: string; open: string | null }, images: MailImage[], left: number): string {
-  const link = absolute(log.open || '/m/raven')
-  const parts = splitDrafts(log.text || log.title, log.area)
-  if (!parts.some((p) => p.kind === 'text')) parts.unshift({ kind: 'text', text: log.title })
-  const para = (p: string) => `<p>${p.split('\n').map(esc).join('<br>')}</p>`
-  const small = 'font-size:9pt;color:#6b7280;'
-  return [
-    ...parts.map((p) => (p.kind === 'text'
-      ? p.text.split(/\n\s*\n/).map((x) => x.trim()).filter(Boolean).map(para).join('')
-      : `<div>&nbsp;</div>${draftCardMailHtml(p.draft)}<div>&nbsp;</div>`)),
-    ...images.map((i) => `<p><img src="cid:${i.contentId}" alt="${esc(i.name)}" width="${i.width}"></p>`),
-    left ? `<p>${left} more image${left === 1 ? ' is' : 's are'} on the item in Valkyrie.</p>` : '',
-    '<div>&nbsp;</div>',
-    '<hr style="border:0;border-top:1px solid #c3c8cf;height:1px;margin:0">',
-    `<div style="${small}padding-top:6px"><b>Raven</b><br>Open in Valkyrie: <a href="${esc(link)}">${esc(link)}</a><br>`
-      + `${esc(areaLabel(log.area))}, from Raven at ${esc(etStamp())}.</div>`,
-  ].filter(Boolean).join('')
-}
-
-/** The images as inline mail attachments, downscaled; what does not fit in 3.5 MB in all stays in Valkyrie. */
-async function mailImages(files: RavenFile[]): Promise<{ images: MailImage[]; left: number }> {
-  const images: MailImage[] = []
-  let total = 0
-  let left = 0
-  for (const f of files) {
-    const got = await sendableImage(f.id).catch(() => null)
-    if (!got || total + got.data.length > MAIL_IMAGES_BYTES) { left += 1; continue }
-    total += got.data.length
-    const w = imageSize(got.data)?.w ?? 700
-    images.push({ name: got.name, contentType: got.mime, contentBytes: got.data.toString('base64'), contentId: `raven-img${images.length + 1}`, width: Math.min(w, 700) })
-  }
-  return { images, left }
-}
-
-/** Queues the mail for thor. Thor reports back through actionResult (lib/agentActions.ts), then mailResult below. */
-async function queueMail(log: Item): Promise<{ actionId: number; to: string; images: number }> {
-  const to = workMailbox()
-  if (!to) throw new NotifyError(503, 'no work mailbox is set (work-agents.json mailOut.from), so the mail cannot go')
-  const { images, left } = await mailImages(log.images)
-  // proposal 0: no card stands behind it; thor's mail_new sends from its one mailbox, with no Cc
-  const actionId = queueAction(0, 'thor', 'mail_new', {
-    to: [to], cc: [], from: to, subject: `Raven: ${log.title}`, body: mailBody(log, images, left), notify: log.id,
-    // a note to himself: thor sends it without his signature (a draft card inside carries its own)
-    noSignature: true,
-    ...(images.length ? { attachments: images.map(({ width: _w, ...a }) => a) } : {}),
-  })
-  kickThor()
-  return { actionId, to, images: images.length }
-}
+// ----------------------------------------------- old mail rows (before 2026-12-14) ----
 
 /**
  * Thor's answer for a notify mail (an action with no proposal). Sent: the log says so. Failed: the item comes to the DM
@@ -318,8 +249,8 @@ const setRow = (id: number, p: Partial<Pick<LogRow, 'result' | 'detail' | 'messa
 }
 
 /**
- * Tell Brendon something that needs his reply, attention or eyes: work and not urgent by mail to his own work
- * mailbox, the rest in the For you DM with a push. Never twice in 24 h for the same title and area.
+ * Tell Brendon something that needs his reply, attention or eyes: always the For you DM with a push, never mail.
+ * Never twice in 24 h for the same title and area.
  */
 export async function notifyBrendon(input: NotifyInput): Promise<NotifyResult> {
   // a draft put in the title: the title keeps the words before it, the draft goes to the top of the text
@@ -364,13 +295,16 @@ export async function notifyBrendon(input: NotifyInput): Promise<NotifyResult> {
   const id = claimed.id
   const log: Item = { id, title, text, area, urgent, open, source, images }
   try {
-    if (route === 'email') {
-      const { actionId, to, images: inline } = await queueMail(log)
-      setRow(id, { result: 'queued', actionId, detail: `mail to ${to} queued for thor${inline ? `, ${inline} inline image${inline === 1 ? '' : 's'}` : ''}` })
-      console.log(`[raven-notify] #${id} ${area} mail queued (action ${actionId}): "${title}"`)
-      return { sent: true, id, route, to: `email ${to}`, actionId }
+    let dm: { messageId: number; push: PushResult }
+    try {
+      dm = await postDm(log)
+    } catch (e) {
+      // the fallback: the push by itself (never mail)
+      const push = await pushAlone(log, (e as Error).message)
+      setRow(id, { result: push.ok ? 'sent' : 'failed', detail: `DM failed (${(e as Error).message.slice(0, 200)}); push alone ${push.detail}`.slice(0, 500), doneAt: nowIso() })
+      console.error(`[raven-notify] #${id} ${area} DM failed, push alone ${push.detail}: "${title}"`)
+      return push.ok ? { sent: true, id, route, to: 'push', push: push.detail } : { sent: false, id, route, why: `DM failed: ${(e as Error).message.slice(0, 200)}` }
     }
-    const dm = await postDm(log)
     setRow(id, { result: 'sent', messageId: dm.messageId, detail: `push ${dm.push.detail}`.slice(0, 500), doneAt: nowIso() })
     console.log(`[raven-notify] #${id} ${area} DM #${dm.messageId}, push ${dm.push.detail}: "${title}"`)
     return { sent: true, id, route, to: FOR_YOU_NAME, messageId: dm.messageId, push: dm.push.detail }

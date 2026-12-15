@@ -176,6 +176,8 @@ Object.assign(process.env, {
   LILKUPS_STORE: path.join(stub, 'reminders.json'),
   PROJECT_FILES_URL: `http://127.0.0.1:${thorPort}`,
   PROJECT_FILES_TOKEN: 'thor-token',
+  // the runs here are back to back: east-triage passes the live hourly cap of 12 on its own
+  AGENTS_HOURLY_CAP: '40',
 })
 const projects = await import('../src/lib/projectsStore.ts')
 const store = await import('../src/lib/agentsStore.ts')
@@ -394,6 +396,44 @@ const decPrompt = JSON.parse(fs.readFileSync(path.join(stub, 'last-east-triage.j
 check('decline reason reaches the agent', decPrompt.includes('too trivial for a note'), decPrompt.slice(0, 500))
 check('notebook saved', store.getAgent('east-triage')?.notebook.includes('no notes for trivial'))
 check('next prompt carries the notebook', true)
+
+// 2026-12-15: an answer to Raven that made a proposal shows as one item in the thread, the card, in either order
+{
+  const ravenSince = (n: number) => store.listMessages('raven', { limit: 200 }).filter((m) => m.id > n)
+  const top = () => store.listMessages('raven', { limit: 1 })[0]?.id ?? 0
+  const note = { tool: 'propose_ticket_note', args: { ticketId: 102, number: 'T20261030.0002', title: 'Laptop', text: 'Laptop imaged for the new hire' } }
+  const answer = (text: string) => ({ tool: 'post', args: { channel: 'raven', notify: true, text } })
+
+  let n0 = top()
+  script('east-triage', [note, answer('New proposal is up: the laptop note on T20261030.0002.')])
+  agents.checkNow('east-triage')
+  await idle('east-triage')
+  let got = ravenSince(n0)
+  check('card then answer: one item in the thread, the card', got.length === 1 && got[0].proposalId !== null, got.map((m) => [m.id, m.proposalId, m.text]))
+  check('the answer is in the card note', got[0]?.text.includes('New proposal is up: the laptop note'), got[0]?.text)
+
+  n0 = top()
+  script('east-triage', [answer('Yes: proposing the laptop note now.'), note])
+  agents.checkNow('east-triage')
+  await idle('east-triage')
+  got = ravenSince(n0)
+  check('answer then card: one item, the answer carries the card', got.length === 1 && got[0].proposalId !== null && got[0].text.startsWith('Yes: proposing'), got.map((m) => [m.id, m.proposalId, m.text]))
+
+  n0 = top()
+  script('east-triage', [answer('No proposal: the laptop was imaged yesterday.')])
+  agents.checkNow('east-triage')
+  await idle('east-triage')
+  got = ravenSince(n0)
+  check('a plain answer stays its own post', got.length === 1 && got[0].proposalId === null && got[0].text.startsWith('No proposal'), got.map((m) => [m.id, m.proposalId, m.text]))
+
+  n0 = top()
+  agents.agentPost(store.getAgent('east-triage')!, 'raven', 'An answer outside any run.', {})
+  check('outside a run an answer is never folded', ravenSince(n0).length === 1 && ravenSince(n0)[0].proposalId === null, ravenSince(n0))
+
+  script('east-triage', [])
+  for (const p of store.pendingProposals('east-triage')) await j('POST', `/msg/proposals/${p.id}/decline`, { reason: 'smoke' })
+  await idle('east-triage')
+}
 
 // ------------------------------------- 2026-11-23: any field, time, complete, any mail ---
 // An email-intake ticket on the franchise's own company (0) with no contact, as email intake leaves them.

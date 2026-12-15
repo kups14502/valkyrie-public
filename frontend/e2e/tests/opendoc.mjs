@@ -9,10 +9,17 @@
 //                  name; the phone hands it to the share sheet as a File of its real type
 //   refused        a path thor refuses: its reason on the page and no button to press
 //   nopath         /m/open alone says what the page is for
+//   back:<device>  from a document link in Raven's thread (scrolled up to it), the page's own back and the browser's
+//                  back, after Open on PC and after Download, land on the thread with that line where it was (phone,
+//                  iPad, desktop); back reads "Back", not "Dashboard"
+//   back-needs:<device>  from a Needs you row: back is the thread with the sheet open again (phone, iPad), or the
+//                  docked list (desktop)
+//   back-cold      the link opened cold (nothing of the app's behind it): back reads "Dashboard" and goes there
 
 import { sleep } from '../lib/cdp.mjs'
 import { layoutReport } from '../lib/checks.mjs'
 import { quietThor } from '../lib/fixtures.mjs'
+import { ravenBackend } from './raven.mjs'
 
 const ok = (body, status = 200) => ({ status, body })
 const PATH = 'C:\\Users\\Example\\Documents\\Reports\\Quarterly Report (final).docx'
@@ -31,9 +38,11 @@ function fakes(page, { refuse = null } = {}) {
     st.files.push(query.path)
     return { status: 200, body: 'PK fake docx bytes', type: 'application/octet-stream' }
   })
+  // after another fake's writes (Raven's, for the back tests), not in their place
+  const prev = page.writeHandler
   page.onWrite((w) => {
     if (w.method === 'POST' && w.path === '/api/thor-doc/open') return ok({ ok: true })
-    return undefined
+    return prev ? prev(w) : undefined
   })
   return st
 }
@@ -181,6 +190,138 @@ export function opendocTests() {
       await page.goto('/m/open')
       await page.waitFor(() => !!document.querySelector('.od .od-quiet'), { timeout: 12_000, message: 'the page without a path said nothing' })
       t.check(/No file named/.test(await text(page, '.od-quiet')) && st.stats.length === 0, 'the page without a path asked thor anyway or said the wrong thing')
+    },
+  })
+
+  // ---- back: to the page that opened it ----
+  const DOC_MID = 60
+  const atRaven = (page) => page.waitFor(() => location.pathname === '/m/raven' && document.querySelectorAll('.rv .rv-msg').length > 0,
+    { timeout: 30_000, interval: 200, message: 'back did not land on the Raven thread' })
+  const docRow = (page) => page.eval((mid) => {
+    const list = document.querySelector('.rv-msgs')
+    const row = document.querySelector(`[data-mid="${mid}"]`)
+    if (!list || !row) return null
+    return { off: row.getBoundingClientRect().top - list.getBoundingClientRect().top, bottom: list.scrollHeight - list.scrollTop - list.clientHeight }
+  }, DOC_MID)
+  // its words, not the caps the style draws them in
+  const backBtn = (page) => page.eval(() => document.querySelector('.vl-setbar-back')?.textContent.trim() ?? '')
+  const fakeDevice = (page, phone) => page.eval((ph) => {
+    window.__got = []
+    if (ph) {
+      navigator.canShare = (d) => Array.isArray(d?.files) && d.files.length === 1
+      navigator.share = async (d) => { window.__got.push({ how: 'share', name: d.files[0].name }) }
+    } else navigator.canShare = undefined
+    HTMLAnchorElement.prototype.click = function () { window.__got.push({ how: 'link', name: this.download }) }
+  }, phone)
+
+  for (const device of ['phone', 'ipad', 'desktop']) {
+    tests.push({
+      name: `opendoc:back:${device}`,
+      group: 'opendoc',
+      device,
+      timeout: 240_000,
+      async run(t) {
+        const page = await t.page()
+        const rv = ravenBackend(page, { filler: 80 })
+        const line = rv.messages.find((m) => m.id === DOC_MID)
+        line.author = 'raven'
+        line.text = `Here it is: [Quarterly Report (final).docx](${ROUTE})`
+        fakes(page)
+        await page.goto('/m/raven')
+        await atRaven(page)
+        // up the thread to the line with the link, in the middle of the list
+        await page.eval((mid) => {
+          const list = document.querySelector('.rv-msgs')
+          const row = document.querySelector(`[data-mid="${mid}"]`)
+          list.scrollTop += row.getBoundingClientRect().top - list.getBoundingClientRect().top - list.clientHeight / 3
+        }, DOC_MID)
+        await sleep(400)
+        const was = await docRow(page)
+        t.check(was && was.bottom > 200, `the thread did not scroll up to the link: ${JSON.stringify(was)}`)
+        for (const [press, how] of [['Open on PC', 'app'], ['Download', 'browser'], ['Open on PC', 'browser'], ['Download', 'app']]) {
+          const tag = `${device} ${press}, ${how} back`
+          // where the line is the moment the tap leaves the thread (the New line closing can still move it before)
+          await page.eval((mid) => {
+            window.__left = null
+            document.querySelector(`[data-mid="${mid}"] a`).addEventListener('click', () => {
+              const list = document.querySelector('.rv-msgs')
+              window.__left = document.querySelector(`[data-mid="${mid}"]`).getBoundingClientRect().top - list.getBoundingClientRect().top
+            }, { capture: true, once: true })
+          }, DOC_MID)
+          await page.tap({ sel: `[data-mid="${DOC_MID}"] a`, text: 'Quarterly Report' })
+          await pageUp(page)
+          await loaded(page)
+          const left = await page.eval(() => window.__left)
+          t.check(typeof left === 'number' && Math.abs(left - was.off) < 120, `${tag}: the line was not on screen when the tap left (${left})`)
+          t.check(await backBtn(page) === 'Back', `${tag}: the page's back reads "${await backBtn(page)}", not Back`)
+          if (press === 'Download') await fakeDevice(page, device !== 'desktop')
+          await page.tap({ sel: '.od-actions button', text: press })
+          if (press === 'Download') await page.waitFor(() => (window.__got ?? []).length > 0, { timeout: 8000, message: `${tag}: the download never reached the device` })
+          else await page.waitFor(() => /Opening Quarterly Report/.test(document.body.innerText), { timeout: 8000, message: `${tag}: no opening toast` })
+          await sleep(300)
+          if (how === 'app') await page.tap({ sel: '.vl-setbar-back' })
+          else await page.eval(() => history.back())
+          await atRaven(page)
+          await sleep(600)
+          const now = await docRow(page)
+          t.check(now && Math.abs(now.off - left) <= 4, `${tag}: the line with the link moved from ${left} to ${now?.off} (the thread is not where he left it)`)
+        }
+        await t.shot(page, `back-${device}`)
+      },
+    })
+  }
+
+  for (const device of ['phone', 'ipad', 'desktop']) {
+    tests.push({
+      name: `opendoc:back-needs:${device}`,
+      group: 'opendoc',
+      device,
+      timeout: 240_000,
+      async run(t) {
+        const page = await t.page()
+        const rv = ravenBackend(page)
+        rv.needs = { items: [{ key: 'r:4', source: 'raven', id: 4, title: 'Read the quarterly report', area: 'personal', areaLabel: 'Personal', kind: 'look', at: new Date().toISOString(), due: null, open: ROUTE }], done: [], count: 1 }
+        fakes(page)
+        await page.goto('/m/raven')
+        await atRaven(page)
+        const docked = device === 'desktop'
+        if (!docked) {
+          await page.tap({ sel: '.rv-needs-btn' }, { wait: 40_000 })
+          await page.waitFor(() => !!document.querySelector('.rv-needs-sheet .nd-row'), { timeout: 20_000, message: 'the Needs you sheet did not open' })
+        } else {
+          await page.waitFor(() => !!document.querySelector('.rv-side .rv-needs .nd-row'), { timeout: 40_000, message: 'Needs you is not docked' })
+        }
+        for (const how of ['app', 'browser']) {
+          await page.tap({ sel: '.nd-main', text: 'Read the quarterly report' })
+          await pageUp(page)
+          await loaded(page)
+          await page.tap({ sel: '.od-actions button', text: 'Open on PC' })
+          await sleep(300)
+          if (how === 'app') await page.tap({ sel: '.vl-setbar-back' })
+          else await page.eval(() => history.back())
+          await atRaven(page)
+          const sel = docked ? '.rv-side .rv-needs .nd-row' : '.rv-needs-sheet .nd-row'
+          await page.waitFor((s) => !!document.querySelector(s), { args: [sel], timeout: 10_000, message: `${device}, ${how} back: Needs you is not open again` })
+        }
+        await t.shot(page, `back-needs-${device}`)
+      },
+    })
+  }
+
+  tests.push({
+    name: 'opendoc:back-cold',
+    group: 'opendoc',
+    device: 'phone',
+    timeout: 60_000,
+    async run(t) {
+      const page = await t.page()
+      quietThor(page)
+      fakes(page)
+      await page.goto(ROUTE)
+      await pageUp(page)
+      t.check(await backBtn(page) === 'Dashboard', `opened cold, back reads "${await backBtn(page)}"`)
+      await page.tap({ sel: '.vl-setbar-back' })
+      await page.waitFor(() => location.pathname.startsWith('/m/dashboard'), { timeout: 15_000, message: 'back from a cold link did not go to the Dashboard' })
     },
   })
 

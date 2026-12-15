@@ -4,7 +4,7 @@ import remarkGfm from 'remark-gfm'
 import { safeHref } from '../lib/safeHref'
 import { AppLink } from './AppLink'
 import { markdownToPlain } from '../lib/mdPlain'
-import { CopyButton, TapCode } from './CopyButton'
+import { CopyButton, TapCode, TapCopy } from './CopyButton'
 
 // Markdown renderer for project notes and pinned docs. Components are themed to
 // the terminal palette (var(--color-*)) and tuned to be compact, so a note reads
@@ -91,6 +91,74 @@ const hastText = (n: HastNode | undefined): string =>
 const INLINE_CODE = 'rounded border border-[var(--color-border)] bg-[rgba(255,255,255,0.04)] px-1 py-0.5 font-mono text-[12px] text-[var(--color-accent)]'
 
 /**
+ * The tap mode (Raven's words: the thread, the quick sheet, For you): an email address or a phone number copies
+ * itself on a tap, with "Copied" over it, the way inline code does. remark-gfm makes a bare address
+ * (brendonk+chatgpt@me.com, in plain text, bold, italics or a list) a mailto link; a tap on it opened Mail and
+ * copied nothing, so on his phone he could not copy his own login (2026-12-13).
+ * Here it copies the address alone, never the ** around it or the period after it. A link he was meant to follow
+ * ([words](mailto:...)) stays a link. Code (inline code copies itself already) and the draft cards are untouched.
+ */
+const EMAIL = /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/
+
+/** The address when this link is a bare email (an autolink, `<x@y.z>` or plain), else null. */
+function bareEmail(href: string | undefined, node: HastNode | undefined, source: string): string | null {
+  if (!href || !/^mailto:/i.test(href)) return null
+  const shown = hastText(node).trim()
+  if (!EMAIL.test(shown)) return null
+  let addr = href.slice(7)
+  try { addr = decodeURIComponent(addr) } catch { /* keep it as written */ }
+  if (addr.toLowerCase() !== shown.toLowerCase()) return null
+  // in the source an autolink is the address itself (or <address>); [words](mailto:...) starts with [
+  const from = node?.position?.start?.offset
+  if (from !== undefined && source[from] === '[') return null
+  return shown
+}
+
+// A US phone number as people write it: 732-620-9265, 732.620.9265, (732) 620-9265, +1 732-620-9265. Never part
+// of a longer run of digits, letters or dashes (a date, an id, a ticket number).
+const PHONE = /(?<![\w+\-.])(?:\+?1[ .-]?)?(?:\(\d{3}\) ?|\d{3}[-.])\d{3}[-.]\d{4}(?![\w-]|\.\d)/g
+
+type HastEl = HastNode & { tagName?: string; properties?: Record<string, unknown> }
+
+/** A rehype pass: every phone number in text outside code, links and pre becomes <span data-tel>. */
+function rehypePhones() {
+  const walk = (n: HastEl) => {
+    if (!Array.isArray(n.children)) return
+    if (n.tagName === 'code' || n.tagName === 'pre' || n.tagName === 'a') return
+    const out: HastEl[] = []
+    for (const c of n.children as HastEl[]) {
+      if (c.type !== 'text' || typeof c.value !== 'string') { walk(c); out.push(c); continue }
+      const v = c.value
+      let at = 0
+      for (const m of v.matchAll(PHONE)) {
+        const i = m.index ?? 0
+        if (i > at) out.push({ type: 'text', value: v.slice(at, i) })
+        out.push({ type: 'element', tagName: 'span', properties: { dataTel: m[0] }, children: [{ type: 'text', value: m[0] }] })
+        at = i + m[0].length
+      }
+      if (at === 0) { out.push(c); continue }
+      if (at < v.length) out.push({ type: 'text', value: v.slice(at) })
+    }
+    n.children = out
+  }
+  return (tree: HastEl) => walk(tree)
+}
+
+function tapComponents(base: Components, source: string): Components {
+  return {
+    ...base,
+    a: ({ node, children, href }) => {
+      const addr = bareEmail(href, node as HastNode | undefined, source)
+      return addr ? <TapCopy text={addr}>{children}</TapCopy> : <SafeLink href={href}>{children}</SafeLink>
+    },
+    span: ({ node, children }) => {
+      const tel = (node as HastEl | undefined)?.properties?.dataTel
+      return typeof tel === 'string' ? <TapCopy text={tel}>{children}</TapCopy> : <span>{children}</span>
+    },
+  }
+}
+
+/**
  * The copy mode (Raven's lines): a code block and a quote each get a copy button in their top-right corner,
  * and inline code copies itself on a tap. A code block copies its code exactly; a quote (how Raven shows a
  * mail's body) copies its text with no "> ", paragraphs one blank line apart, made from the quote's own
@@ -127,11 +195,21 @@ function copyComponents(source: string): Components {
   }
 }
 
-function MarkdownImpl({ children, className, copy = false }: { children: string; className?: string; copy?: boolean }) {
-  const comps = useMemo(() => (copy ? copyComponents(children) : components), [copy, children])
+const TAP_PLUGINS = [rehypePhones]
+
+/**
+ * copy: Raven's lines in the thread (copy buttons, and tap). tap: an email address or a phone number copies itself
+ * on a tap (Raven's words anywhere).
+ */
+function MarkdownImpl({ children, className, copy = false, tap = false }: { children: string; className?: string; copy?: boolean; tap?: boolean }) {
+  const taps = copy || tap
+  const comps = useMemo(() => {
+    const base = copy ? copyComponents(children) : components
+    return taps ? tapComponents(base, children) : base
+  }, [copy, taps, children])
   return (
     <div className={`text-sm text-[var(--color-text)]${className ? ` ${className}` : ''}`}>
-      <ReactMarkdown remarkPlugins={PLUGINS} components={comps} skipHtml urlTransform={urlTransform}>
+      <ReactMarkdown remarkPlugins={PLUGINS} rehypePlugins={taps ? TAP_PLUGINS : undefined} components={comps} skipHtml urlTransform={urlTransform}>
         {children}
       </ReactMarkdown>
     </div>

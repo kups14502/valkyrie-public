@@ -784,6 +784,13 @@ html[data-motion='reduced'] .hm-rv-pulse { animation: none; }
 .hm-meter-note { margin-top: 2px; font-size: 10.5px; line-height: 13px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .hm-g-foot { display: flex; justify-content: space-between; gap: 10px; margin-top: 3px; font-size: 10.5px; line-height: 13px; color: var(--dim); white-space: nowrap; }
 .hm-g-foot .hm-alert { flex: none; }
+/* ChatGPT under the Claude meters: a thin rule, its plan name, smaller numbers */
+.hm-g-gpt { padding-top: 6px; border-top: 1px solid var(--line); }
+.hm-g-gpt-head { display: flex; justify-content: space-between; gap: 10px; margin-bottom: 2px; font-size: 11px; line-height: 16px; color: var(--dim); white-space: nowrap; }
+.hm-g-gpt-head .hm-alert { flex: none; }
+.hm-g-gpt .hm-meter-val { font-size: 16px; line-height: 19px; }
+/* a plan with no 5-hour window (ChatGPT Pro 100): the week alone, under the Claude meters' Week column */
+.hm-meters[data-one] > .hm-meter { grid-column: 2; }
 
 /* lights: the head opens Lights, the plate switches them all */
 .hm-g-split { display: flex; align-items: center; gap: 8px; padding: 0 6px 0 0; }

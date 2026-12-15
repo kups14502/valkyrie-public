@@ -1,6 +1,6 @@
 import { memo, useCallback, useLayoutEffect, useRef, useState, type Ref } from 'react'
 import { Bar, Press } from '../kit/ui'
-import { onAccount, resetWhen, useSwitchStatus, useTick, useUsage } from '../kit/data'
+import { chatgptStateWords, onAccount, resetET, resetWhen, useSwitchStatus, useTick, useUsage, type ChatGPTVM } from '../kit/data'
 import { useShell } from '../kit/shell'
 import './ravenusage.css'
 
@@ -13,8 +13,12 @@ import './ravenusage.css'
 // status's first word: with less room it drops the resets, then the bars, down to the account and the two numbers.
 // When even that does not fit (a phone, whose row also carries Needs you), it takes its own line under the row
 // instead, so nothing is cut. A hidden ruler inside it holds every part at its natural width for that choice.
+//
+// The ChatGPT subscription (the Codex sign-in) rides along only when there is room for it on top of the full strip:
+// fit "xl" shows its plan and both windows' numbers and bars, fit "xs" (less room) "GPT" and the two numbers, 5h then week, as the Claude part reads. Its
+// resets, in New York time, are always in the title. It is never the account the strip follows.
 
-type Fit = 'full' | 'mid' | 'tight'
+type Fit = 'xl' | 'xs' | 'full' | 'mid' | 'tight'
 /** the fit, and "own" when the strip has its own line under the header row */
 type Place = `${Fit}` | `${Fit} own`
 
@@ -64,13 +68,20 @@ function place(el: HTMLElement, ruler: HTMLElement): Place | null {
   const sum = (f: (w: Element) => number) => wins.reduce((s, w) => s + f(w), 0)
   const part = (w: Element, r: string) => px(w.querySelector(`[data-r="${r}"]`))
   const at = (w: Element) => (w.querySelector('[data-r="at"]') ? g + part(w, 'at') : 0)
+  const gpt = ruler.querySelector('[data-r="gpt"]')
+  const gpts = ruler.querySelector('[data-r="gpts"]')
   const need: Record<Fit, number> = {
+    xl: 0,
+    xs: 0,
     full: base + sum((w) => part(w, 'kl') + g + part(w, 'b') + g + bar + at(w)),
     mid: base + sum((w) => part(w, 'kl') + g + part(w, 'b') + g + bar),
     tight: base + sum((w) => part(w, 'ks') + g + part(w, 'b')),
   }
+  // ChatGPT beside the full strip, only when it is there to show
+  need.xl = gpt ? need.full + gapOf(el) + px(gpt) : Infinity
+  need.xs = gpts ? need.full + gapOf(el) + px(gpts) : Infinity
   // a pixel of slack for rounding
-  const pick = (space: number): Fit | null => (['full', 'mid', 'tight'] as const).find((f) => space + 1 >= need[f]) ?? null
+  const pick = (space: number): Fit | null => (['xl', 'xs', 'full', 'mid', 'tight'] as const).find((f) => space + 1 >= need[f]) ?? null
   const inRow = pick(row)
   if (inRow) return inRow
   return `${pick(inner) ?? 'tight'} own`
@@ -88,8 +99,49 @@ function Win({ k, short, value, ticks, reset }: { k: string; short: string; valu
   )
 }
 
+/** ChatGPT's part: its name, then its windows (number and bar; the week only on a plan with no 5-hour window), or why
+ *  there are none. Short: "GPT", the numbers. */
+function Gpt({ c, r, short }: { c: ChatGPTVM; r?: boolean; short?: boolean }) {
+  const words = chatgptStateWords(c)
+  const numbers = c.state === 'ok' || c.state === 'stale'
+  if (short) {
+    return (
+      <span className="rv-use-gpt" data-r={r ? 'gpts' : undefined} data-short="" data-old={c.state === 'stale' || undefined}>
+        <span className="rv-use-acct">GPT</span>
+        {numbers ? (
+          <>
+            {!c.noFive && <span className="rv-use-w" data-high={high(c.five) || undefined}><b>{c.five ?? '--'}<small>%</small></b></span>}
+            <span className="rv-use-w" data-high={high(c.week) || undefined}><b>{c.week ?? '--'}<small>%</small></b></span>
+          </>
+        ) : <span className="rv-use-at">{words?.toLowerCase()}</span>}
+      </span>
+    )
+  }
+  return (
+    <span className="rv-use-gpt" data-r={r ? 'gpt' : undefined} data-old={c.state === 'stale' || undefined}>
+      <span className="rv-use-acct">{c.name}</span>
+      {numbers ? (
+        <>
+          {!c.noFive && <Win k="5h" short="5h" value={c.five} ticks={5} reset={null} />}
+          <Win k="week" short="wk" value={c.week} ticks={7} reset={null} />
+          {c.state === 'stale' && <span className="rv-use-at">stale</span>}
+        </>
+      ) : <span className="rv-use-at">{words}</span>}
+    </span>
+  )
+}
+
+/** The words for ChatGPT in the title: each window with its reset in New York time, or why there are no numbers. */
+function gptTitle(c: ChatGPTVM, now: number): string {
+  const words = chatgptStateWords(c)
+  if (c.state !== 'ok' && c.state !== 'stale') return `${c.name}: ${c.note ?? words}`
+  const f = resetET(c.fiveResetsAt, now)
+  const w = resetET(c.weekResetsAt, now)
+  return `${c.name}: ${c.noFive ? '' : `5 hours ${c.five ?? '--'}%${f ? `, resets ${f}` : ''}; `}week ${c.week ?? '--'}%${w ? `, resets ${w}` : ''}${c.state === 'stale' ? ` (${c.note ?? 'stale'})` : ''}`
+}
+
 /** The same parts, unstyled for layout, so place() can read every one at its natural width whatever the fit shows. */
-function Ruler({ who, wins, ref }: { who: string; wins: { k: string; short: string; value: number | null; reset: string | null }[]; ref: Ref<HTMLSpanElement> }) {
+function Ruler({ who, wins, gpt, ref }: { who: string; wins: { k: string; short: string; value: number | null; reset: string | null }[]; gpt: ChatGPTVM | null; ref: Ref<HTMLSpanElement> }) {
   return (
     // a 0 x 0 clip around it: the parts keep their widths, and nothing past the strip's edge can scroll the page
     <span className="rv-use-clip" aria-hidden>
@@ -104,6 +156,8 @@ function Ruler({ who, wins, ref }: { who: string; wins: { k: string; short: stri
             {w.reset && <span className="rv-use-at" data-r="at">{w.reset}</span>}
           </span>
         ))}
+        {gpt && <Gpt c={gpt} r />}
+        {gpt && <Gpt c={gpt} r short />}
       </span>
     </span>
   )
@@ -154,6 +208,7 @@ export const RavenUsage = memo(function RavenUsage() {
   const who = on.label ?? 'no live account'
   const five = resetWhen(on.fiveResetsAt, now)
   const week = resetWhen(on.weekResetsAt, now)
+  const gpt = u.chatgpt ?? null
   const wins = [
     { k: '5h', short: '5h', value: on.five, ticks: 5, reset: resetAt(on.fiveResetsAt, now) },
     { k: 'week', short: 'wk', value: on.week, ticks: 7, reset: resetAt(on.weekResetsAt, now) },
@@ -162,6 +217,7 @@ export const RavenUsage = memo(function RavenUsage() {
     on.source === 'host' ? `thor is on ${who}` : `Busiest account: ${who}${on.note ? ` (${on.note})` : ''}`,
     `5 hours ${on.five ?? '--'}%${five ? `, resets ${five}` : ''}`,
     `Week ${on.week ?? '--'}%${week ? `, resets ${week}` : ''}`,
+    gpt ? gptTitle(gpt, now) : '',
     usage.failed ? 'Usage is not answering: these are the last numbers read' : '',
     'Open AI > Usage',
   ].filter(Boolean).join('\n')
@@ -174,12 +230,13 @@ export const RavenUsage = memo(function RavenUsage() {
       data-own={own ? '' : undefined}
       data-old={usage.failed || undefined}
       title={title}
-      aria-label={`AI usage, ${who}: 5 hours ${on.five ?? 'unknown'}%, week ${on.week ?? 'unknown'}%. Open Usage`}
+      aria-label={`AI usage, ${who}: 5 hours ${on.five ?? 'unknown'}%, week ${on.week ?? 'unknown'}%.${gpt && (fit === 'xl' || fit === 'xs') ? ` ${gptTitle(gpt, now)}.` : ''} Open Usage`}
       onPress={() => go('ai', 'usage')}
     >
       <span className="rv-use-acct">{who}</span>
       {wins.map((w) => <Win key={w.k} {...w} />)}
-      <Ruler ref={rulerRef} who={who} wins={wins} />
+      {gpt && (fit === 'xl' || fit === 'xs') && <Gpt c={gpt} short={fit === 'xs'} />}
+      <Ruler ref={rulerRef} who={who} wins={wins} gpt={gpt} />
     </Press>
   )
 })

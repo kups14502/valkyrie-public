@@ -9,10 +9,10 @@ import path from 'node:path'
 import { CLAUDE_ACCOUNTS } from './claudeAccounts.js'
 import { postInbox } from './inboxStore.js'
 import { linkSwitcher } from './accountSignin.js'
-import { capturePane, listSessions, paneInMode, remoteLabel, SSH_BIN, typeLine } from '../terminal/tmux.js'
+import { capturePaneUndimmed, listSessions, paneInMode, remoteLabel, SSH_BIN, typeLine } from '../terminal/tmux.js'
 import {
   ACCOUNT_ID_RE, HOSTS, buildLiveCredentials, classifyLimitText, countRecent, decide, eligibility, exhaustedMessage,
-  fmtET, normalizeConfig, ownerOf, paneLimitState, parsePoolToken, parseRateLimitHeaders, pausedMessage,
+  fmtET, normalizeConfig, nudgeVerdict, ownerOf, parsePoolToken, parseRateLimitHeaders, pausedMessage,
   pickTarget, switchMessage,
   type AccountView, type Decision, type HostName, type HostView, type LimitEvent, type LimitKind, type Owner,
   type PoolToken, type Quota, type QuotaRead, type SwitchConfig,
@@ -598,13 +598,16 @@ async function nudgePanes(h: HostName, cfg: SwitchConfig, cooldownMs = 0): Promi
     if (cooldownMs && recent.length && (Date.now() - recent[recent.length - 1] < cooldownMs || recent.length >= SWEEP_MAX_PER_HOUR)) continue
     try {
       if (await paneInMode(s.name)) continue
-      const first = await capturePane(s.name)
-      if (first === null || !paneLimitState(first).nudge) continue
+      // Read without dim text and through plainRules, as Raven's session
+      // tools read a pane (accountSwitchCore.ts nudgeVerdict): a named
+      // session's title in the rule over its prompt hid the prompt box.
+      const first = await capturePaneUndimmed(s.name)
+      if (first === null || !nudgeVerdict(first).nudge) continue
       // Read it again a moment later: a prompt that changed in between is
       // someone typing, and that pane is theirs.
       await new Promise((r) => setTimeout(r, 1500))
-      const second = await capturePane(s.name)
-      if (second === null || !paneLimitState(second).nudge || await paneInMode(s.name)) continue
+      const second = await capturePaneUndimmed(s.name)
+      if (second === null || !nudgeVerdict(second).nudge || await paneInMode(s.name)) continue
       await typeLine(s.name, cfg.nudgeText)
       if (cooldownMs) nudgedAt.set(s.name, [...recent, Date.now()])
       nudged.push(s.name)

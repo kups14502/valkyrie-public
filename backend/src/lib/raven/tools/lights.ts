@@ -132,11 +132,11 @@ function scheduleWords(v: ScheduleView) {
   return {
     defaultSunrise: `${onOff(v.sunrise.on)}: ${v.sunrise.words}`,
     mornings: v.sunrise.mornings.map((m) => {
-      const def = m.default as { start: string; end: string } | null
+      const def = m.default as { start: string; end: string; from?: string; to?: string } | null
       const set = m.set as { start: string; end: string; kind: string } | undefined
       return {
         date: m.date,
-        default: def ? spanWords(String(m.date), def.start, def.end) : 'none',
+        default: def ? `${spanWords(String(m.date), def.start, def.end)}${def.from ? `, ${def.from} up to ${def.to}` : ''}` : 'none',
         runs: m.runs,
         ...(set && set.kind !== 'default' ? { oneTime: spanWords(String(m.date), set.start, set.end) } : {}),
       }
@@ -450,7 +450,8 @@ export function registerLightScheduleTool(server: McpServer, ctx: RavenToolCtx):
   server.registerTool('light_schedule', {
     description: 'Change Brendon\'s standing light schedule. Each field is optional; one left out keeps what it is. The daily default '
       + 'sunrise on the Bedroom: sunriseWeekday and sunriseWeekend are the wake times (HH:mm New York, the ramp ends there) for Mon-Fri and '
-      + 'Sat-Sun mornings, sunriseMinutes the ramp (5 to 120), sunrise on or off. A one-time light_sunrise for a date takes the default\'s '
+      + 'Sat-Sun mornings, sunriseMinutes the ramp (5 to 120), sunriseEndKelvin the white it ends on (2000 to 7000; it runs 1% 2200K '
+      + 'up to 100% at this, 3000 a warm yellow by default, 6500 the Cool white), sunrise on or off. A one-time light_sunrise for a date takes the default\'s '
       + 'place that day; light_sunrise_cancel on a default cancels only that date. followSun on or off: lights that are on follow the sun '
       + '(a white by day, amber at sunset fading into a dim deep red by sleep time). sleepWeeknight (Sun-Thu nights) and sleepWeekend '
       + '(Fri-Sat nights), HH:mm 00:00 to 06:00 New York: every light goes off then, and the night fade ends there; sleep on or off. '
@@ -459,6 +460,7 @@ export function registerLightScheduleTool(server: McpServer, ctx: RavenToolCtx):
       sunriseWeekday: HM.optional(),
       sunriseWeekend: HM.optional(),
       sunriseMinutes: z.number().int().min(5).max(120).optional(),
+      sunriseEndKelvin: z.number().int().min(2000).max(7000).optional(),
       sunrise: z.enum(['on', 'off']).optional(),
       followSun: z.enum(['on', 'off']).optional(),
       sleepWeeknight: HM.optional(),
@@ -477,13 +479,14 @@ export function registerLightScheduleTool(server: McpServer, ctx: RavenToolCtx):
     if (wd) sunrise.weekday = wd
     if (we) sunrise.weekend = we
     if (a.sunriseMinutes !== undefined) sunrise.minutes = a.sunriseMinutes
+    if (a.sunriseEndKelvin !== undefined) sunrise.endKelvin = a.sunriseEndKelvin
     if (a.sunrise) sunrise.on = a.sunrise === 'on'
     if (a.followSun) follow.on = a.followSun === 'on'
     if (sn) sleep.weeknight = sn
     if (sw) sleep.weekend = sw
     if (a.sleep) sleep.on = a.sleep === 'on'
     if (!Object.keys(sunrise).length && !Object.keys(follow).length && !Object.keys(sleep).length) {
-      throw new RavenToolError('Say what to change: a wake time, the ramp, a sleep time, or sunrise, followSun or sleep on or off. Nothing was changed.')
+      throw new RavenToolError('Say what to change: a wake time, the ramp, the sunrise\'s end kelvin, a sleep time, or sunrise, followSun or sleep on or off. Nothing was changed.')
     }
     const { status, body } = await apiJson<(ScheduleView & { ok?: boolean; warning?: string }) | { error?: string }>('/lights/schedule', {
       method: 'POST', body: { sunrise, follow, sleep }, timeoutMs: 90_000,

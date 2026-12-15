@@ -146,6 +146,25 @@ export type ClaudeUsageClient = ProviderUsage & {
 }
 export type AIClientUsage = ClaudeUsageClient
 
+// The ChatGPT subscription Codex signs in with: shown beside the Claude accounts, never one of
+// them (it is not in aiClients, so the account switcher never rotates into it). Read on a Windows
+// host from Codex's own sign-in and published over the host-stats bridge (backend
+// src/lib/chatgptUsage.ts). state says why there are no numbers, or that they are old.
+export type ChatGPTUsage = {
+  id: 'chatgpt'
+  kind: 'chatgpt'
+  label: string
+  plan: string | null
+  email: string | null
+  state: 'ok' | 'stale' | 'expired' | 'signed_out' | 'missing'
+  note: string | null
+  quota: { sessionPct: number | null; weeklyPct: number | null; sessionResetsAt: string | null; weeklyResetsAt: string | null; sessionNone?: boolean } | null
+  limitReached: boolean
+  readAt: string | null
+  checkedAt: string | null
+  host: string | null
+}
+
 export type AIUsage = {
   claude: ProviderUsage & {
     byModel: Record<string, UsageBucket>
@@ -153,6 +172,8 @@ export type AIUsage = {
     quota: ClaudeQuota | null
   }
   aiClients?: AIClientUsage[]
+  /** absent on a backend from before it was added */
+  chatgpt?: ChatGPTUsage | null
   updatedAt: string
 }
 

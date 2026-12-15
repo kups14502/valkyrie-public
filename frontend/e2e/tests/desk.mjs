@@ -224,6 +224,14 @@ function desk() {
         title: t.querySelector('.dk-tab-t')?.textContent ?? '',
         tip: t.getAttribute('title') || t.getAttribute('data-vk-title') || '',
         h: r.height,
+        // what a finger can hit: the tab's button and the tap area its ::before adds around it
+        hit: (() => {
+          const m = t.querySelector('.dk-tab-main')
+          if (!m) return 0
+          const b = getComputedStyle(m, '::before')
+          const more = b.content !== 'none' && b.position === 'absolute' ? -(parseFloat(b.top) || 0) - (parseFloat(b.bottom) || 0) : 0
+          return m.getBoundingClientRect().height + Math.max(0, more)
+        })(),
         inView: !!sr && r.left >= sr.left - 1 && r.right <= sr.right + 1,
       }
     }),
@@ -445,8 +453,26 @@ function layoutTests() {
       t.check(new RegExp(`Thor · ${PROJECT}`).test(tabOf(d, P.pj)?.tip ?? ''), `the project tab's tooltip reads ${JSON.stringify(tabOf(d, P.pj)?.tip)}`)
       t.check(/ended/.test(tabOf(d, P.d1)?.tip ?? ''), `the ended tab's tooltip reads ${JSON.stringify(tabOf(d, P.d1)?.tip)}`)
       if (!grid) {
-        const short = d.tabs.filter((x) => x.h < 43.5)
-        t.check(!short.length, `tabs under 44 px on a touch screen: ${short.map((x) => `${x.name} ${x.h}`).join(', ')}`)
+        // the pill is drawn at 38 px since the 11-20 restyle; what must be 44 px is what a finger can hit
+        const short = d.tabs.filter((x) => x.hit < 43.5)
+        t.check(!short.length, `tab tap areas under 44 px on a touch screen: ${short.map((x) => `${x.name} ${x.hit}`).join(', ')}`)
+        // and a tap at the strip's top and bottom edge lands on the tab under it
+        const edges = await page.eval(() => {
+          const row = document.querySelector('.vl-page[data-active] .dk .dk-tabs')
+          const sr = row.getBoundingClientRect()
+          const out = []
+          for (const tab of row.querySelectorAll('.dk-tab')) {
+            const m = tab.querySelector('.dk-tab-main')
+            const r = m.getBoundingClientRect()
+            const x = r.left + r.width / 2
+            if (r.left < sr.left || r.right > sr.right || document.elementFromPoint(x, r.top + r.height / 2)?.closest('.dk-tab-main') !== m) continue
+            const at = (y) => document.elementFromPoint(x, y)?.closest('.dk-tab-main') === m
+            out.push({ name: tab.getAttribute('data-name'), top: at(sr.top + 1), bottom: at(sr.bottom - 1), stripH: Math.round(sr.height) })
+          }
+          return out
+        })
+        t.check(edges.length > 0 && edges.every((e) => e.top && e.bottom && e.stripH >= 44),
+          `a tap at the strip's top or bottom edge misses its tab: ${JSON.stringify(edges.filter((e) => !e.top || !e.bottom || e.stripH < 44))} of ${edges.length} in view`)
       }
       t.check(await page.eval(() => {
         const a = document.querySelector('.vl-page[data-active] .dk-add')?.getBoundingClientRect()

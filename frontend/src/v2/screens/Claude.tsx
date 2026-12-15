@@ -11,8 +11,8 @@ import { Bar, Press, Segmented, cx, toast } from '../kit/ui'
 import { Icon, StateIcon, hostIcon, isIconName, type IconName, type IconTone } from '../kit/icons'
 import { canDetach, openDetached } from '../kit/windows'
 import {
-  ago, areaNamesOf, onAccount, resetWhen, useHosts, useLaunchTargets, useLive, useSessionIndex, useSessions, useSwitchStatus, useTick, useUsage,
-  type Live, type ProjectVM, type SessionIndex, type SessionVM, type TargetVM,
+  ago, areaNamesOf, chatgptStateWords, onAccount, resetET, resetWhen, useHosts, useLaunchTargets, useLive, useSessionIndex, useSessions, useSwitchStatus, useTick, useUsage,
+  type ChatGPTVM, type Live, type ProjectVM, type SessionIndex, type SessionVM, type TargetVM,
 } from '../kit/data'
 import { animateSpring, useReducedMotion } from '../kit/motion'
 import {
@@ -746,8 +746,8 @@ export default function Claude({ active, sub, setSub }: ScreenProps) {
   const hasBoard = source !== undefined
 
   // A pane running a live session sits on that session's row (Live or
-  // Asking), so the session shows once; Open terminals keeps every other pane.
-  // Judged on the board before a stop's override, so a pane being stopped
+  // Asking), so the session shows once; Open terminals keeps the other panes
+  // (ownTerms, below: an ended one on a known session leaves). Judged on the board before a stop's override, so a pane being stopped
   // does not jump back under Open terminals while its stop runs.
   const rowTerms = useMemo(() => {
     const m = new Map<string, TermSession>()
@@ -758,7 +758,16 @@ export default function Claude({ active, sub, setSub }: ScreenProps) {
     return m
   }, [source, paneRec])
   const onRows = useMemo(() => new Set([...rowTerms.values()].map((t) => t.name)), [rowTerms])
-  const ownTerms = useMemo(() => (panes.data ?? []).filter((t) => !onRows.has(t.name)), [panes.data, onRows])
+  // conversations whose pane ended (its ssh dropped when thor restarted, or its
+  // Claude exited) and that no running pane holds: their rows say "ended"
+  const endedIds = useMemo(() => {
+    const s = new Set<string>()
+    for (const t of panes.data ?? []) {
+      const id = paneSid(t)
+      if (id && t.dead && !paneRec.has(id)) s.add(id)
+    }
+    return s
+  }, [panes.data, paneRec])
 
   // the board with stops that have not reached it yet
   const board = useMemo(() => (source ?? [])
@@ -800,6 +809,16 @@ export default function Claude({ active, sub, setSub }: ScreenProps) {
     const all = new Map(board.map((s) => [s.id, s]))
     return (id) => all.get(id) ?? (index.ready ? index.byId.get(id) : undefined)
   }, [board, index.ready, index.byId])
+  // Open terminals: every pane no live row shows, minus the ended panes whose
+  // conversation the board knows. That session shows once, on its own row
+  // (closed and not done, so Open and Recover resume it), not twice and not
+  // as a terminal left to close by hand. Only the list changes: nothing here
+  // closes a pane. An ended pane the board has no row for (a shell, a launch
+  // that never started its Claude) stays, so what it printed can be read.
+  const ownTerms = useMemo(
+    () => (panes.data ?? []).filter((t) => !onRows.has(t.name) && !(t.dead && !!paneSid(t) && !!lookup(paneSid(t)))),
+    [panes.data, onRows, lookup],
+  )
   // what the board calls each conversation, so a pane reads as its session rather than its launch target
   const titles = useMemo(() => {
     const m = new Map<string, string>()
@@ -1406,6 +1425,7 @@ export default function Claude({ active, sub, setSub }: ScreenProps) {
     busy,
     paneOf,
     termOf: (id) => rowTerms.get(id) ?? null,
+    ended: (id) => endedIds.has(id),
     where,
     picked,
     onPick: pickToggle,
@@ -1938,16 +1958,17 @@ function UsageView({ now }: { now: number }) {
   return (
     <div className="vc-usage">
       <section className="vc-u-top vl-panel vl-build" style={iv(0)} aria-label={on.source === 'host' ? 'Account thor is on' : 'Busiest account'}>
-        <header className="vc-u-head">
-          <Icon name="gauge" size={15} tone={usageHigh(on.five) || usageHigh(on.week) ? 'acc2' : 'fg'} glow={!!u} />
+        {/* the headline (ChatGPT's 12-14 design): who thor is on, big, then its two windows beside it (under it on a phone) */}
+        <header className="vc-u-head vc-u-who">
+          <Icon name="gauge" size={15} tone={usageHigh(on.five) || usageHigh(on.week) ? 'acc2' : 'fg'} />
           <span className="vc-u-label">{on.source === 'host' ? 'thor is on' : 'Usage'}</span>
           <span className="vc-acct">{u ? on.label ?? 'no live account' : ''}{on.source === 'hottest' && on.label ? <i className="vc-acct-hot"> busiest{on.note ? `, ${on.note}` : ''}</i> : null}</span>
           <Fresh q={usage} label="usage" now={now} />
         </header>
         {u ? (
           <div className="vc-u-big">
-            <BigMeter label="5 hours" value={on.five} ticks={5} reset={resetWhen(on.fiveResetsAt, now)} />
-            <BigMeter label="Week" value={on.week} ticks={7} reset={resetWhen(on.weekResetsAt, now)} />
+            <BigMeter label="5 hours" value={on.five} ticks={4} reset={resetWhen(on.fiveResetsAt, now)} />
+            <BigMeter label="Week" value={on.week} ticks={4} reset={resetWhen(on.weekResetsAt, now)} />
           </div>
         ) : (
           <div className="vc-u-empty" data-failed={usage.failed || undefined}>
@@ -1967,7 +1988,7 @@ function UsageView({ now }: { now: number }) {
             <span className="vc-u-label">Accounts</span>
             <span className="vc-u-count">{live} live{dead ? <em> · {dead} signed out</em> : null}</span>
           </header>
-          <div className="vc-u-row vc-u-cols" aria-hidden><span /><span>5h</span><span>Week</span></div>
+          <div className="vc-u-row vc-u-cols" aria-hidden><span>Account</span><span>5 hours</span><span>Week</span></div>
           {u.accounts.map((a, k) => {
             const f = resetWhen(a.fiveResetsAt, now)
             const w = resetWhen(a.weekResetsAt, now)
@@ -1975,15 +1996,16 @@ function UsageView({ now }: { now: number }) {
               <div key={a.id} className="vc-u-row vl-build" style={iv(2 + k)} data-dead={a.dead || undefined} data-top={(!a.dead && a.id === onId) || undefined}>
                 <span className="vc-u-name">
                   <span className="vl-ellipsis">{a.label}</span>
+                  {!a.dead && a.id === onId ? <i className="vc-u-active" aria-label="active account">Active</i> : null}
                   {a.email ? <AcctEmail email={a.email} /> : null}
-                  {a.dead ? <em>Sign-in expired</em> : (f || w) ? <em className="vc-u-resets">{f && <span>5h {f}</span>}{w && <span>week {w}</span>}</em> : null}
+                  {a.dead ? <em>Sign-in expired</em> : null}
                 </span>
                 {a.dead ? (
                   <span className="vc-u-dead"><Icon name="alert" size={14} tone="acc2" glow />Signed out</span>
                 ) : (
                   <>
-                    <UsageCell value={a.five} ticks={5} />
-                    <UsageCell value={a.week} ticks={7} />
+                    <UsageCell k="5h" value={a.five} ticks={4} reset={f || NBSP} />
+                    <UsageCell k="Week" value={a.week} ticks={4} reset={w || NBSP} />
                   </>
                 )}
               </div>
@@ -1991,8 +2013,47 @@ function UsageView({ now }: { now: number }) {
           })}
         </section>
       )}
+      {u?.chatgpt && <ChatGPTPanel c={u.chatgpt} now={now} />}
       <Accounts now={now} />
     </div>
+  )
+}
+
+/**
+ * The ChatGPT subscription (the Codex sign-in), in the accounts' own row style: plan, 5-hour and week windows with
+ * their resets in New York time. Shown only: it is never the headline, never one of the rotated accounts. No numbers
+ * (signed out, expired, nothing read yet) says so in words; old numbers are kept, dimmed, with how old they are.
+ */
+function ChatGPTPanel({ c, now }: { c: ChatGPTVM; now: number }) {
+  const words = chatgptStateWords(c)
+  const numbers = c.state === 'ok' || c.state === 'stale'
+  const f = resetET(c.fiveResetsAt, now)
+  const w = resetET(c.weekResetsAt, now)
+  return (
+    <section className="vc-u-gpt vl-panel vl-build" style={iv(2)} aria-label="ChatGPT" data-state={c.state}>
+      <header className="vc-u-head">
+        <Icon name="gauge" size={14} tone={usageHigh(c.five) || usageHigh(c.week) ? 'acc2' : 'dim'} />
+        <span className="vc-u-label">ChatGPT</span>
+        <span className="vc-u-count">{c.plan ? `${c.plan} plan` : 'Plan unknown'}{words ? <em> · {words}</em> : null}</span>
+      </header>
+      {/* the plan has no 5-hour window (Pro 100): no 5h column, bar or label at all, the week alone */}
+      <div className="vc-u-row vc-u-cols" data-one={c.noFive || undefined} aria-hidden><span>Subscription</span>{!c.noFive && <span>5 hours</span>}<span>Week</span></div>
+      <div className="vc-u-row" data-one={c.noFive || undefined} data-dead={!numbers || undefined} data-old={c.state === 'stale' || undefined}>
+        <span className="vc-u-name">
+          <span className="vl-ellipsis">{c.name}</span>
+          {c.email ? <AcctEmail email={c.email} /> : null}
+          {c.note && c.note !== words ? <em className="vc-u-note">{c.note}</em> : null}
+        </span>
+        {numbers ? (
+          <>
+            {!c.noFive && <UsageCell k="5h" value={c.five} ticks={4} reset={f ? `Resets ${f}` : NBSP} />}
+            <UsageCell k="Week" value={c.week} ticks={4} reset={w ? `Resets ${w}` : NBSP} />
+          </>
+        ) : (
+          <span className="vc-u-dead"><Icon name="alert" size={14} tone="acc2" glow />{words}</span>
+        )}
+      </div>
+    </section>
   )
 }
 
@@ -2003,17 +2064,21 @@ function BigMeter({ label, value, ticks, reset }: { label: string; value: number
       <span className="vc-u-mlabel"><Icon name="gauge" size={13} tone={high ? 'acc2' : 'dim'} glow={high} />{label}</span>
       <b data-high={high || undefined}>{value ?? '--'}<small>%</small></b>
       <Bar value={value} ticks={ticks} tone={high ? 'acc2' : 'fg'} />
-      <em>{reset ? `resets ${reset}` : NBSP}</em>
+      <em>{reset ? `Resets ${reset}` : NBSP}</em>
     </div>
   )
 }
 
-function UsageCell({ value, ticks }: { value: number | null; ticks: number }) {
+/** One window of an account: its percent, a solid meter, and when it resets under the meter. `k` names the window
+ *  where the column heads are hidden (a phone). */
+function UsageCell({ k, value, ticks, reset }: { k: string; value: number | null; ticks: number; reset: string }) {
   const high = usageHigh(value)
   return (
-    <span className="vc-u-cell">
+    <span className="vc-u-cell" data-high={high || undefined}>
+      <i className="vc-u-k" aria-hidden>{k}</i>
       <b data-high={high || undefined}>{value ?? '--'}%</b>
       <Bar value={value} ticks={ticks} tone={high ? 'acc2' : 'fg'} />
+      <em className="vc-u-reset">{reset}</em>
     </span>
   )
 }
@@ -2149,6 +2214,8 @@ type RowCtx = {
   paneOf: (id: string) => string | null
   /** a live row's own pane, shown on the row (not under Open terminals) */
   termOf: (id: string) => TermSession | null
+  /** its pane ended (thor restarted under it, or its Claude exited) and nothing runs it now */
+  ended: (id: string) => boolean
   where: Where
   /** select mode: the picked ids; null when not picking */
   picked: ReadonlySet<string> | null
@@ -2416,7 +2483,8 @@ const TERMS_SHOWN = 10
 /**
  * Every tmux pane on odin (Claude on thor, Claude on odin, shells, new
  * sessions the board has not picked up yet) but the ones on a live session's
- * row (RowTerm), oldest first so a busy one never
+ * row (RowTerm) and the ended ones whose session has its own row (it says
+ * "ended" there), oldest first so a busy one never
  * jumps under a finger. A tap reattaches by that pane's own name; where
  * windows exist a second button opens it in its own window; the X closes it
  * with two taps, which ends its Claude and leaves the conversation resumable.
@@ -2611,6 +2679,8 @@ function SessionItem({ s, i, ctx, noArea = false }: { s: Row; i: number; ctx: Ro
           <span className="vc-state" data-a={s.activity}>{STATE_WORD[s.activity]}{s.done ? ' · done' : ''}</span>
         ) : s.done ? (
           <span className="vc-area" data-done>done</span>
+        ) : ctx.ended(s.id) ? (
+          <span className="vc-state" data-a="closed" data-ended title="Its terminal ended (thor restarted, or its Claude exited). Open or Recover resumes it.">ended</span>
         ) : ctx.showArea && !noArea && s.area ? (
           <span className="vc-area">{areaName(s.area)}</span>
         ) : null}

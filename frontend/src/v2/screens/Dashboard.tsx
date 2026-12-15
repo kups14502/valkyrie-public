@@ -7,9 +7,9 @@ import { useNavigate } from 'react-router-dom'
 import { playerActions, useIntent, usePlayerNow, useShell, type ScreenProps } from '../kit/shell'
 import { Bar, Button, Glyph, Panel, Press, cx, dismissToast, toast } from '../kit/ui'
 import {
-  ago, equityAge, fullest, nyDayKey, onAccount, resetWhen, tradeSession, useCalendar, useHosts, useLaunchTargets, useLights, useLive, useMediaQueue, useOpenTasks, usePlexRecentRich, useSessions, useSwitchStatus, useTick,
+  ago, chatgptStateWords, equityAge, fullest, nyDayKey, onAccount, resetET, resetWhen, tradeSession, useCalendar, useHosts, useLaunchTargets, useLights, useLive, useMediaQueue, useOpenTasks, usePlexRecentRich, useSessions, useSwitchStatus, useTick,
   useTrade, useTracker, useUsage,
-  type DownloadVM, type EventVM, type HostVM, type Live, type PlexRichVM, type SessionVM, type TargetVM, type TradeSession, type TradeVM,
+  type ChatGPTVM, type DownloadVM, type EventVM, type HostVM, type Live, type PlexRichVM, type SessionVM, type TargetVM, type TradeSession, type TradeVM,
 } from '../kit/data'
 import { Icon, hostIcon, type IconName, type IconTone } from '../kit/icons'
 import { usePalette, useSetting } from '../kit/theme'
@@ -2000,7 +2000,38 @@ function AiBlock({ wide, i, max }: { wide: boolean; i: number; max?: number }) {
           </span>
         )}
       </Press>
+      {u?.chatgpt && <GptMeters c={u.chatgpt} now={now} onPress={() => go(AI, 'usage')} />}
     </Panel>
+  )
+}
+
+/**
+ * The ChatGPT subscription under the Claude meters: plan, 5-hour and week windows, resets in New York time. Never the
+ * tile's headline account. No numbers says why in words; old numbers stay, dimmed, tagged stale.
+ */
+function GptMeters({ c, now, onPress }: { c: ChatGPTVM; now: number; onPress: () => void }) {
+  const words = chatgptStateWords(c)
+  const numbers = c.state === 'ok' || c.state === 'stale'
+  const at = (iso: string | null) => { const t = resetET(iso, now, true); return t ? `Resets ${t}` : '' }
+  return (
+    <Press
+      className="hm-g-meters hm-g-gpt"
+      onPress={onPress}
+      aria-label={`${c.name}: ${numbers ? `${c.noFive ? '' : `5 hours ${c.five ?? 'unknown'}%, `}week ${c.week ?? 'unknown'}%` : words}${c.state === 'stale' ? ', stale' : ''}. Open AI usage`}
+    >
+      <span className="hm-g-gpt-head">
+        <span className="hm-g-gpt-name vl-ellipsis">{c.name}</span>
+        {words && <span className="hm-alert">{words}</span>}
+      </span>
+      {numbers ? (
+        <span className="hm-meters" data-old={c.state === 'stale' ? '' : undefined} data-one={c.noFive ? '' : undefined}>
+          {!c.noFive && <Meter label="5h" value={c.five} note={at(c.fiveResetsAt)} />}
+          <Meter label="Week" value={c.week} note={at(c.weekResetsAt)} ticks={7} />
+        </span>
+      ) : (
+        <span className="hm-g-foot"><span className="vl-ellipsis">{c.note ?? words}</span></span>
+      )}
+    </Press>
   )
 }
 

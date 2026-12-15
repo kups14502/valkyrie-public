@@ -29,7 +29,11 @@ if (-not $exe) {
 }
 if (-not $exe -or -not (Test-Path $exe)) { throw 'chrome-headless-shell.exe not found: install it (see the header) or set VALKYRIE_E2E_BROWSER' }
 New-Item -ItemType Directory -Force $prof | Out-Null
+# A host with no mouse (mimir over ssh) makes Chrome report (pointer: none) and (hover: none), so a desktop test
+# loses the pop-outs and hover-only controls. Declare a fine pointer that hovers, as browser.sh does on odin;
+# the phone and iPad tests still get touch through CDP touch emulation.
 $shellArgs = @('--remote-debugging-port=9333', '--remote-allow-origins=*', "--user-data-dir=`"$prof`"",
+    '--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4',
     '--no-first-run', '--no-default-browser-check', '--hide-scrollbars', '--mute-audio', '--disable-gpu',
     '--renderer-process-limit=2', 'about:blank')
 Start-Process -FilePath $exe -ArgumentList $shellArgs -WindowStyle Hidden | Out-Null

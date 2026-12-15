@@ -308,6 +308,9 @@
 .dk-tab[data-lit] .dk-tab-main { color: var(--fg); font-weight: 700; text-shadow: var(--text-glow); }
 .dk-tab[data-lit][data-state='asking'] .dk-tab-main { color: var(--acc2); text-shadow: 0 0 6px color-mix(in srgb, var(--acc2) calc(var(--glow-k) * 60%), transparent); }
 .dk-tab[data-state='dead'] .dk-tab-main { color: var(--faint); }
+/* a touch screen draws the pill at 38 px, but a finger gets the strip's whole 44 px: the tap area reaches its edges */
+.dk[data-coarse] .dk-tab-main { position: relative; }
+.dk[data-coarse] .dk-tab-main::before { content: ''; position: absolute; inset: -4px 0; }
 .dk-mark { width: 18px; height: 18px; }
 .dk-tab-main[data-pressed] { background: color-mix(in srgb, var(--fg) 8%, transparent); }
 

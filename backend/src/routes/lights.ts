@@ -11,7 +11,7 @@ import { createLightWatch, type WatchSunrise } from '../lib/lightWatch.js'
 import { cyncReauth, type CyncFlow, type CyncSecret } from '../lib/cyncReauth.js'
 import { apiBrightness, haBrightnessFor, pctFromApi, pctFromHa } from '../lib/lightScale.js'
 import {
-  buildSleep, defaultSunrise, mergeSchedule, nextDate, nextSleep, nyDateOf, ScheduleError, scheduleOf, sleepFactsOf, sunFacts, SLEEP_ID,
+  buildSleep, DEFAULT_RAMP, defaultSunrise, mergeSchedule, nextDate, nextSleep, nyDateOf, ScheduleError, scheduleOf, sleepFactsOf, sunFacts, SLEEP_ID,
   type LightSchedule,
 } from '../lib/lightSchedule.js'
 import { buildSunrise, checkSunrise, nyInstant, ownSunrise, sunriseId, sunriseOf, SunriseError, sunriseWindowEnd, SUNRISE_ID_RE, type SunriseMeta } from '../lib/sunrise.js'
@@ -995,8 +995,18 @@ async function ensureDefaults(now = Date.now()): Promise<void> {
   }
 }
 
-/** After the schedule changed: the default sunrises already saved that have not begun take the new times, or go. */
-async function reapplyDefaults(s: LightSchedule, now = Date.now()): Promise<void> {
+/** The parts of a sunrise the schedule decides: a saved default that differs in one was built from another schedule. */
+const RAMP_KEYS = ['entity', 'date', 'start', 'end', 'armed', 'fromPercent', 'toPercent', 'fromKelvin', 'toKelvin'] as const
+const sameRamp = (a: SunriseMeta, b: SunriseMeta) => RAMP_KEYS.every((k) => a[k] === b[k])
+
+/**
+ * After the schedule changed: the default sunrises already saved that have not begun take the new times, or go.
+ * onlyChanged (the standing pass every 10 minutes): only a saved default that differs from what the schedule makes
+ * now is saved again (a new build's schedule default, such as the 2026-12-15 end kelvin, reaches the ones in HA), and
+ * none is removed.
+ */
+async function reapplyDefaults(s: LightSchedule, now = Date.now(), onlyChanged = false): Promise<void> {
+  if (onlyChanged && !s.sunrise.on) return
   const handled = readHandled()
   const name = await sunriseLight(s)
   const today = nyDateOf(now)
@@ -1014,6 +1024,13 @@ async function reapplyDefaults(s: LightSchedule, now = Date.now()): Promise<void
       const st = automationOf(await haStates(), id)
       if (Number(st?.attributes?.current) > 0 || now >= nyInstant(date, old.start) - 60_000) continue
       const m = s.sunrise.on ? defaultSunrise(s, date, name) : null
+      if (onlyChanged) {
+        if (m && nyInstant(date, m.start) > now && !sameRamp(old, m)) {
+          const r = await saveSunrise(m)
+          slog('saved a default sunrise again as the schedule makes it now', { id: r.id, toKelvin: m.toKelvin, was: old.toKelvin })
+        }
+        continue
+      }
       if (m && nyInstant(date, m.start) > now) {
         await saveSunrise(m)
       } else {
@@ -1058,10 +1075,13 @@ async function refreshSunrises(now = Date.now()): Promise<void> {
   }
 }
 
-async function ensureStanding(): Promise<string[]> {
+/** The standing pass (every 10 minutes, and 5 s after start); exported for the smoke test. */
+export async function ensureStanding(): Promise<string[]> {
   const failed: string[] = []
   await ensureSleep().catch((e: Error) => { failed.push(`sleep time: ${e.message}`); slog('sleep time not saved', e.message) })
   await ensureDefaults().catch((e: Error) => { failed.push(`default sunrise: ${e.message}`); slog('default sunrise not saved', e.message) })
+  await reapplyDefaults(currentSchedule(), Date.now(), true)
+    .catch((e: Error) => { failed.push(`default sunrise update: ${e.message}`); slog('default sunrise not updated', e.message) })
   await refreshSunrises().catch((e: Error) => { failed.push(`sunrise update: ${e.message}`); slog('sunrise not updated', e.message) })
   return failed
 }
@@ -1196,9 +1216,9 @@ async function scheduleView(now = Date.now()) {
                   : 'the default (Valkyrie saves it in Home Assistant a day ahead)'
     mornings.push({
       date, light: name,
-      default: m ? { start: m.start, end: m.end } : null,
+      default: m ? { start: m.start, end: m.end, from: `${m.fromPercent}% ${m.fromKelvin}K`, to: `${m.toPercent}% ${m.toKelvin}K` } : null,
       runs,
-      ...(there ? { set: { start: there.start, end: there.end, kind: there.kind ?? 'one-time' } } : {}),
+      ...(there ? { set: { start: there.start, end: there.end, kind: there.kind ?? 'one-time', from: `${there.fromPercent}% ${there.fromKelvin}K`, to: `${there.toPercent}% ${there.toKelvin}K` } } : {}),
     })
   }
   const sun = sunFacts(haSeen.sun)
@@ -1208,7 +1228,8 @@ async function scheduleView(now = Date.now()) {
     schedule: s,
     sunrise: {
       on: s.sunrise.on, light: name,
-      words: `${name}, ${s.sunrise.minutes}-minute ramp ending ${hm12(s.sunrise.weekday)} ET Mon-Fri and ${hm12(s.sunrise.weekend)} ET Sat-Sun`,
+      words: `${name}, ${s.sunrise.minutes}-minute ramp from ${DEFAULT_RAMP.fromPercent}% ${DEFAULT_RAMP.fromKelvin}K to ${DEFAULT_RAMP.toPercent}% `
+        + `${s.sunrise.endKelvin}K, ending ${hm12(s.sunrise.weekday)} ET Mon-Fri and ${hm12(s.sunrise.weekend)} ET Sat-Sun`,
       mornings,
     },
     follow: {
@@ -1235,7 +1256,7 @@ router.get('/lights/schedule', async (_req, res) => {
   }
 })
 
-// body: the parts to change, { sunrise?: {on, weekday, weekend, minutes}, follow?: {on}, sleep?: {on, weeknight, weekend} }
+// body: the parts to change, { sunrise?: {on, weekday, weekend, minutes, endKelvin}, follow?: {on}, sleep?: {on, weeknight, weekend} }
 router.post('/lights/schedule', async (req, res) => {
   let next: LightSchedule
   try {

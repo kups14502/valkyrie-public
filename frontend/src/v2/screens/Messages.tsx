@@ -106,6 +106,13 @@ const SCROLL_KEYS = new Set(['PageUp', 'PageDown', 'ArrowUp', 'ArrowDown', 'Home
 const reducedMotion = () => document.documentElement.dataset.motion === 'reduced' || window.matchMedia('(prefers-reduced-motion: reduce)').matches
 /** a row's top against the list's visible top */
 const rowY = (list: Element, row: Element) => row.getBoundingClientRect().top - list.getBoundingClientRect().top
+
+// Where the thread was when he left it for another page (a document link, a Needs you row, a ref), by the
+// history entry he left: back to that entry is back to the same line on screen, the older pages he had read
+// in, and the Needs you sheet when a row of it took him away. The route change unmounts this screen, so
+// without it a return remounted the thread at the bottom (2026-12-14).
+type Spot = { mid: number; off: number; stick: boolean; older: RavenMsg[]; noMore: boolean; needs: boolean }
+const spots = new Map<string, Spot>()
 /** an older page the find bar or a link loads to a line at a time: the API's most */
 const REACH_PAGE = 200
 
@@ -124,6 +131,8 @@ function quoteText(text: string): string {
 
 export default function Messages({ active }: ScreenProps) {
   const rootRef = useRef<HTMLDivElement>(null)
+  const locKey = useLocation().key
+  const [spot] = useState(() => spots.get(locKey))
   const wide = useWide(rootRef, 960)
   const [params, setParams] = useSearchParams()
   const qc = useQueryClient()
@@ -143,15 +152,16 @@ export default function Messages({ active }: ScreenProps) {
   // Needs you: docked at the top of the column while it shows, else a sheet from the header's button
   const needsQ = useRavenNeeds(active)
   const docked = wide && side
-  const [showNeeds, setShowNeeds] = useState(false)
+  const [showNeeds, setShowNeeds] = useState(() => Boolean(spot?.needs))
+  const leftByNeeds = useRef(false)
   if (showNeeds && (!active || docked)) setShowNeeds(false)
   const needsSheet = showNeeds && active && !docked
   const needsBtn = useRef<HTMLButtonElement>(null)
   const needsRef = useRef<HTMLDivElement>(null)
 
   // older pages, fetched on scroll-up; the live read always carries the newest 60
-  const [older, setOlder] = useState<RavenMsg[]>([])
-  const [noMore, setNoMore] = useState(false)
+  const [older, setOlder] = useState<RavenMsg[]>(() => spot?.older ?? [])
+  const [noMore, setNoMore] = useState(() => spot?.noMore ?? false)
   const loadingOlder = useRef(false)
   const messages = useMemo(() => {
     const live = page?.messages ?? []
@@ -245,8 +255,8 @@ export default function Messages({ active }: ScreenProps) {
   // where he is, and the chip over the composer counts what he has not read; a tap on it glides back down.
   const listRef = useRef<HTMLDivElement>(null)
   const colRef = useRef<HTMLDivElement>(null)
-  const stick = useRef(true)
-  const [atBottom, setAtBottom] = useState(true)
+  const stick = useRef(spot ? spot.stick : true)
+  const [atBottom, setAtBottom] = useState(spot ? spot.stick : true)
   const lastId = messages.length ? messages[messages.length - 1].id : 0
   const firstId = messages[0]?.id ?? 0
   const busy = ravenBusy(page)
@@ -552,13 +562,50 @@ export default function Messages({ active }: ScreenProps) {
   useLayoutEffect(() => {
     const el = listRef.current
     const line = el?.querySelector<HTMLElement>('.rv-new:not([data-fading])')
-    if (!entered || !el || !line) return
+    // back from another page, the restore below puts him where he was instead
+    if (!entered || !el || !line || spot) return
     const y = line.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop
     // they all fit with the newest at the bottom: stay there (reaching it reads them)
     if (y - 12 >= el.scrollHeight - el.clientHeight) return
     stick.current = false
     el.scrollTop = y - 12
   }, [entered])
+
+  // back from another page: the line that was at the top of the thread, where it was (after the New line's
+  // own placing above, which it overrides); the newest at the bottom when he was there
+  const restored = useRef(!spot)
+  useLayoutEffect(() => {
+    const el = listRef.current
+    if (restored.current || !el || !hasPage || !spot) return
+    restored.current = true
+    spots.delete(locKey)
+    if (spot.stick) { pin(); return }
+    const row = el.querySelector(`[data-mid="${spot.mid}"]`)
+    if (!row) return
+    stick.current = false
+    el.scrollTop += rowY(el, row) - spot.off
+    measure()
+  }, [hasPage, spot, locKey, pin, measure])
+  // leaving: the spot under the entry he leaves (the DOM is still there while a layout effect cleans up)
+  const leaveRef = useRef({ locKey, older, noMore })
+  useLayoutEffect(() => { leaveRef.current = { locKey, older, noMore } })
+  useLayoutEffect(() => {
+    const el = listRef.current
+    return () => {
+      if (!el) return
+      const top = el.getBoundingClientRect().top
+      let mid = 0
+      let off = 0
+      for (const row of el.querySelectorAll<HTMLElement>('[data-mid]')) {
+        const r = row.getBoundingClientRect()
+        if (r.bottom > top) { mid = Number(row.dataset.mid); off = r.top - top; break }
+      }
+      const { locKey: k, older: was, noMore: end } = leaveRef.current
+      spots.set(k, { mid, off, stick: stick.current || !mid, older: was, noMore: end, needs: leftByNeeds.current })
+      // a handful at most: one per entry he left the thread from
+      while (spots.size > 20) spots.delete(spots.keys().next().value as string)
+    }
+  }, [])
 
   // ---- writes ----
   const send = useMutation({
@@ -584,7 +631,7 @@ export default function Messages({ active }: ScreenProps) {
   const connOpen = wide ? side : drawer
   const connLabel = `Working, watching and agents${glance.working ? `, ${glance.working} working` : ''}${glance.waiting ? `, ${plural(glance.waiting, 'proposal')} waiting` : ''}`
   // a row's app path: the sheet closes and the place opens (a message or a card here, another tab)
-  const openNeed = (to: string) => { setShowNeeds(false); navigate(to) }
+  const openNeed = (to: string) => { leftByNeeds.current = !docked; setShowNeeds(false); navigate(to) }
   const needsN = needsQ.data?.count ?? 0
   const needs = <NeedsList page={needsQ.data} failed={needsQ.isError} onOpen={openNeed} headId={docked ? 'rv-needs-head' : 'rv-needs-sheet-head'} />
 
@@ -838,7 +885,7 @@ function Row({ m, grouped, last, split, names, onQuote }: {
       {kind === 'me' ? (
         <>
           {files}
-          {m.text && <div className="rv-bubble"><Markdown className="rv-md">{m.text}</Markdown></div>}
+          {m.text && <div className="rv-bubble"><Markdown className="rv-md" tap>{m.text}</Markdown></div>}
           {refs.length > 0 && <Refs refs={refs} />}
           {(last || via) && <p className="rv-foot">{time}{via && <span className="rv-via">via {via}</span>}</p>}
         </>
@@ -878,7 +925,7 @@ function SessionCopy({ copy }: { copy: RavenSessionCopy }) {
         {copy.lines.map((l, i) => (
           <div key={i} className="rv-said-line">
             <time title={NY_DAY.format(Date.parse(l.at))}>{etTime(l.at)}</time>
-            <Markdown className="rv-md">{l.text}</Markdown>
+            <Markdown className="rv-md" tap>{l.text}</Markdown>
           </div>
         ))}
         {termPath && (
@@ -1238,16 +1285,18 @@ function Connected({ page, messages, onOpen, onReach }: {
             {watching.map((w) => {
               const state = w.state ?? null
               const at = w.lastAt || w.since
+              // idle because it waits on someone or something: Raven's note says on what, in place of Idle
+              const waiting = state === 'idle' && w.waiting ? w.waiting : ''
               return (
-                <div key={w.pane || w.sessionId} className="rv-wcard" data-state={state ?? 'unknown'} onContextMenu={(e) => sessionMenu(e, w.pane || null, w.title || w.label)}>
+                <div key={w.pane || w.sessionId} className="rv-wcard" data-state={waiting ? 'waiting' : state ?? 'unknown'} onContextMenu={(e) => sessionMenu(e, w.pane || null, w.title || w.label)}>
                   <div className="rv-wcard-top">
-                    <span className="rv-dot" data-state={state === 'working' ? 'working' : state === 'idle' ? 'idle' : state === 'closed' ? 'off' : 'watch'} aria-hidden />
+                    <span className="rv-dot" data-state={waiting ? 'waiting' : state === 'working' ? 'working' : state === 'idle' ? 'idle' : state === 'closed' ? 'off' : 'watch'} aria-hidden />
                     <span className="rv-wcard-name" title={w.title || w.label}>{w.title || w.label}</span>
                     {w.pane && open(w.pane)}
                   </div>
                   {w.status && <FitLine className="rv-wcard-status" text={w.status} />}
                   <div className="rv-wcard-meta">
-                    {state && <span className="rv-wcard-state">{WATCH_WORD[state]}</span>}
+                    {waiting ? <span className="rv-wcard-state rv-wcard-waiting" title={waiting}>{waiting}</span> : state && <span className="rv-wcard-state">{WATCH_WORD[state]}</span>}
                     <span className="rv-wcard-at" title={etTime(at)}>{w.lastAt ? lastSeen(Date.parse(at), now) : `since ${etTime(at)}`}</span>
                     {w.title && <span className="rv-wcard-from">{w.label}</span>}
                   </div>

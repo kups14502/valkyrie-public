@@ -8,7 +8,7 @@ import {
 import { fetchCalendarEvents, type CalendarEvent } from '../../lib/calendarApi'
 import { fetchInboxCount, type InboxCount } from '../../lib/inboxApi'
 import { fetchTasks, type TasksPage } from '../../lib/tasksApi'
-import type { HostStat, LaunchTarget, ServiceUnit, VehicleStat } from '../../lib/api'
+import type { ChatGPTUsage, HostStat, LaunchTarget, ServiceUnit, VehicleStat } from '../../lib/api'
 import { lightColor, pctFromBrightness } from '../../lib/lights'
 import { areaLabel, fetchProjList } from '../../lib/projectsApi'
 import { shortName } from '../../lib/quickSessions'
@@ -282,6 +282,78 @@ export type UsageVM = {
   burnPerHour: number | null
   /** every account, hottest first (dead sign-ins last) */
   accounts: { id: string; label: string; email: string | null; five: number | null; week: number | null; dead: boolean; fiveResetsAt: string | null; weekResetsAt: string | null }[]
+  /** the ChatGPT subscription: shown, never one of the accounts above (no rotation, no headline). Absent in an older cache. */
+  chatgpt?: ChatGPTVM | null
+}
+
+export type ChatGPTVM = {
+  /** "ChatGPT Plus"; "ChatGPT" before the plan is known */
+  name: string
+  plan: string | null
+  email: string | null
+  /** ok: live numbers. stale: the last numbers, old. expired, signed_out, missing: no numbers */
+  state: 'ok' | 'stale' | 'expired' | 'signed_out' | 'missing'
+  /** why, in words, when not ok */
+  note: string | null
+  five: number | null
+  /** the plan has no 5-hour window (ChatGPT sent only the week): every card shows the week alone, no 5h column at all */
+  noFive: boolean
+  week: number | null
+  fiveResetsAt: string | null
+  weekResetsAt: string | null
+  limitReached: boolean
+}
+
+/** ChatGPT's plan id "prolite" is the $100 a month Pro plan: the card says Pro 100 (an older backend sends "Prolite"). */
+const gptPlan = (p: string | null): string | null => (p && p.toLowerCase() === 'prolite' ? 'Pro 100' : p)
+
+export function toChatGPTVM(c: ChatGPTUsage | null | undefined): ChatGPTVM | null {
+  if (!c) return null
+  const q = c.quota
+  const plan = gptPlan(c.plan)
+  return {
+    name: plan ? `ChatGPT ${plan}` : 'ChatGPT',
+    plan,
+    email: c.email,
+    state: c.state,
+    note: c.note,
+    five: q?.sessionPct ?? null,
+    // the backend's flag; failing that (an older backend), a live reading with a week and no 5-hour window at all
+    noFive: q?.sessionPct == null && (q?.sessionNone === true
+      || (c.state === 'ok' && q?.sessionResetsAt == null && q?.weeklyPct != null)),
+    week: q?.weeklyPct ?? null,
+    fiveResetsAt: q?.sessionResetsAt ?? null,
+    weekResetsAt: q?.weeklyResetsAt ?? null,
+    limitReached: c.limitReached,
+  }
+}
+
+/** The words for a ChatGPT reading with no numbers, or with old ones; null when live. */
+export function chatgptStateWords(c: ChatGPTVM): string | null {
+  switch (c.state) {
+    case 'ok': return null
+    case 'stale': return 'Stale'
+    case 'expired': return 'Sign-in expired'
+    case 'signed_out': return 'Not signed in'
+    default: return 'No reading yet'
+  }
+}
+
+/**
+ * A reset time in New York time, labeled ET: "7:57 PM ET" when it is today there, else "Dec 19, 2:06 AM ET".
+ * short (a narrow tile): the weekday when it is under 6 days away, "Sat 2:06 AM ET", else "12/19 2:06 AM ET".
+ * null when unknown or past.
+ */
+export const resetET = (iso: string | null, now = Date.now(), short = false): string | null => {
+  const t = iso ? Date.parse(iso) : NaN
+  if (!Number.isFinite(t) || t <= now) return null
+  const tz = 'America/New_York'
+  const day = (ms: number) => new Date(ms).toLocaleDateString('en-US', { timeZone: tz })
+  const time = new Date(t).toLocaleTimeString('en-US', { timeZone: tz, hour: 'numeric', minute: '2-digit' })
+  if (day(t) === day(now)) return `${time} ET`
+  if (short && t - now < 6 * 86_400_000) return `${new Date(t).toLocaleDateString('en-US', { timeZone: tz, weekday: 'short' })} ${time} ET`
+  if (short) return `${new Date(t).toLocaleDateString('en-US', { timeZone: tz, month: 'numeric', day: 'numeric' })} ${time} ET`
+  return `${new Date(t).toLocaleDateString('en-US', { timeZone: tz, month: 'short', day: 'numeric' })}, ${time} ET`
 }
 
 export function useUsage(): Live<UsageVM> {
@@ -314,6 +386,7 @@ export function useUsage(): Live<UsageVM> {
         fiveResetsAt: c.quota?.sessionResetsAt ?? null,
         weekResetsAt: c.quota?.weeklyResetsAt ?? null,
       })).sort((a, b) => Number(a.dead) - Number(b.dead) || Math.max(b.five ?? -1, b.week ?? -1) - Math.max(a.five ?? -1, a.week ?? -1)),
+      chatgpt: toChatGPTVM(u.chatgpt),
     }
   }, 30_000)
 }

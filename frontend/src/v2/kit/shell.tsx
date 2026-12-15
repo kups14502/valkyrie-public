@@ -46,6 +46,9 @@ export type ScreenDef = {
   id: string
   label: string
   subs?: { id: string; label: string }[]
+  /** the sub-tab the screen opens on: the bare /m/<screen> route, a first visit, and a tap or key on its tab from
+   *  another screen (AI opens on Usage). Without it, the last sub-tab used, else the first. */
+  defaultSub?: string
   Component: ComponentType<ScreenProps>
   /** the rail's icon for this screen; defaults to the ICONS entry named like the id */
   icon?: IconRef
@@ -802,10 +805,16 @@ const Page = memo(function Page({ def, active, sub, go, index, register }: {
 
 // ---------- the shell ----------
 
+/** The sub-tab a screen opens on when none is asked for: its defaultSub when it has that sub-tab, else its first. */
+function firstSub(def: ScreenDef): string {
+  const subs = def.subs ?? []
+  return def.defaultSub && subs.some((x) => x.id === def.defaultSub) ? def.defaultSub : subs[0]?.id ?? ''
+}
+
 /** /m/<screen>/<sub> for a tab, the sub-tab always spelled out when the tab has sub-tabs. */
 function tabPath(def: ScreenDef, sub: string): string {
   const subs = def.subs ?? []
-  const s = subs.some((x) => x.id === sub) ? sub : subs[0]?.id
+  const s = subs.some((x) => x.id === sub) ? sub : (firstSub(def) || undefined)
   return `${BASE}/${def.id}${s ? `/${s}` : ''}`
 }
 
@@ -847,7 +856,7 @@ export function V2Shell({ screens, initial, backdrop, settings: SettingsScreen, 
   const subs = def.subs ?? []
   const lastSub = useRef<Record<string, string>>({})
   const wantSub = urlTab ? urlSub : lastSub.current[activeId]
-  const sub = subs.length ? (wantSub && subs.some((s) => s.id === wantSub) ? wantSub : subs[0].id) : ''
+  const sub = subs.length ? (wantSub && subs.some((s) => s.id === wantSub) ? wantSub : firstSub(def)) : ''
   const floorSetting = floorFor(def, sub)
   const mini = useMiniPresence()
   const noFoot = !settingsOpen && def.foot === false && !mini
@@ -894,7 +903,8 @@ export function V2Shell({ screens, initial, backdrop, settings: SettingsScreen, 
       target = lsub || undefined
     }
     const dsubs = d.subs ?? []
-    const pick = target ?? lastSub.current[d.id] ?? dsubs[0]?.id ?? ''
+    // coming from another screen, a screen with a defaultSub opens on it; otherwise the sub-tab used last
+    const pick = target ?? (d.defaultSub && d.id !== activeRef.current ? firstSub(d) : lastSub.current[d.id] ?? firstSub(d)) ?? dsubs[0]?.id ?? ''
     navVia.current = via
     navigate(tabPath(d, pick), { replace: true })
   }, [navigate])
@@ -1138,7 +1148,7 @@ export function V2Shell({ screens, initial, backdrop, settings: SettingsScreen, 
                 def={s}
                 index={i}
                 active={i === index && !settingsOpen}
-                sub={i === index ? sub : lastSub.current[s.id] ?? s.subs?.[0]?.id ?? ''}
+                sub={i === index ? sub : (s.defaultSub ? firstSub(s) : lastSub.current[s.id] ?? firstSub(s))}
                 go={go}
                 register={register}
               />

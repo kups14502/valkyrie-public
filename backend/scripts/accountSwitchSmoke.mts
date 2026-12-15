@@ -8,12 +8,15 @@
  * tmux pane against a loopback fake API (dummy tokens), trailing blanks cut.
  * scripts/fixtures/pane-screens.json adds 2.1.303 captures from the same rig
  * and the Windows console layouts thor's Continue-Stopped.ps1 reads.
+ * scripts/fixtures/pane-named-limit.json holds 2.1.345 captures with their
+ * escapes (capture-pane -e), a named pane and an unnamed one, from the same rig, and 2.1.346 ones stopped
+ * without the automatic continue armed (2026-12-13).
  */
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import {
   DEFAULT_CONFIG, activeTrigger, buildLiveCredentials, classifyLimitText, countRecent, decide, effectiveSession,
-  eligibility, exhaustedMessage, fmtET, normalizeConfig, ownerOf, paneLimitState, parsePoolToken,
+  eligibility, exhaustedMessage, fmtET, normalizeConfig, nudgeVerdict, ownerOf, paneLimitState, parsePoolToken,
   parseRateLimitHeaders, pausedMessage, pickTarget, switchMessage,
   type AccountView, type HostView, type Quota, type SwitchConfig,
 } from '../src/lib/accountSwitchCore.ts'
@@ -265,6 +268,15 @@ test('limit text: the org spend line counts by the window it names (2.1.280, 202
   assert.equal(classifyLimitText("You've hit your org's monthly spend limit · run /usage-credits to raise it · your weekly limit resets Mon 8pm"), 'weekly')
   assert.equal(classifyLimitText("You've hit your org's monthly spend limit · run /usage-credits to raise it"), null)
 })
+test('limit text: 2.1.345 and later name the five_hour window "5-hour limit", and it reads as session', () => {
+  assert.equal(classifyLimitText("You've hit your 5-hour limit · resets 4:06am (America/New_York)"), 'session')
+  assert.equal(classifyLimitText('You’ve hit your 5-hour limit'), 'session')
+  assert.equal(classifyLimitText("You've reached your 5-hour limit"), 'session')
+  assert.equal(classifyLimitText("You've hit your weekly limit · resets Dec 16, 1:06am (America/New_York)"), 'weekly')
+  assert.equal(classifyLimitText("You've hit your org's monthly spend limit · run /usage-credits to raise it · your 5-hour limit resets 3:40pm (America/New_York)"), 'session')
+  assert.equal(classifyLimitText('Reset your 5-hour limit now and keep working'), null)
+  assert.equal(classifyLimitText("Couldn't reset your 5-hour limit right now"), null)
+})
 test('decide: a Fable limit is model-wide like Opus, so a reading with room does not cancel it', () => {
   const accounts = [acct('a', q(30), {}, NOW - 1000), acct('b', q(5))]
   const d = decide({ cfg: cfg(), killed: false, host: host({ lastSwitchAt: NOW - H }), accounts, now: NOW, event: { at: NOW - 5000, limit: 'fable' } })
@@ -431,6 +443,71 @@ test('pane: the 2.1.303 two-line banner under the prompt reads as armed', () => 
   const v = paneLimitState(cut)
   assert.equal(v.armed, true)
   assert.equal(v.nudge, true)
+})
+
+// A named session (claude -n, or /rename) draws its name into the rule over the prompt. Recorded 2.1.345 panes,
+// one named and one not, both stopped on a 5-hour limit with the wait armed. The nudge reads a pane the way Raven's
+// session tools do (nudgeVerdict: plainRules on the undimmed capture).
+const NAMED = JSON.parse(readFileSync(new URL('./fixtures/pane-named-limit.json', import.meta.url), 'utf8')) as { screens: Array<{ name: string; ans: string }> }
+const rec = (name: string) => NAMED.screens.find((s) => s.name === name)!.ans
+const NAMED_ANS = rec('rec-2.1.345-named-armed')
+const UNNAMED_ANS = rec('rec-2.1.345-unnamed-armed')
+test('pane: a named pane stopped on a limit reads as limit and is picked for a nudge', () => {
+  assert.match(withoutDim(NAMED_ANS), /─ Nudge-Rig ─\n❯/)
+  const v = nudgeVerdict(withoutDim(NAMED_ANS))
+  assert.equal(v.promptFound, true, v.why)
+  assert.equal(v.promptEmpty, true)
+  assert.equal(v.armed, true)
+  assert.equal(v.limit, 'generic')
+  assert.equal(v.nudge, true)
+  // the read the nudge made before: the titled rule hid the prompt box
+  const old = paneLimitState(withoutDim(NAMED_ANS))
+  assert.equal(old.promptFound, false)
+  assert.equal(old.nudge, false)
+})
+test('pane: an unnamed pane stopped on a limit is still picked for a nudge', () => {
+  const v = nudgeVerdict(withoutDim(UNNAMED_ANS))
+  assert.equal(v.nudge, true, v.why)
+  assert.equal(v.armed, true)
+  assert.equal(paneLimitState(withoutDim(UNNAMED_ANS)).nudge, true)
+})
+test('pane: a named rule as wide as the pane, glued to the prompt by capture-pane -J, is still picked', () => {
+  const glued = withoutDim(NAMED_ANS).replace(/(─ Nudge-Rig ─)\n❯/, '$1❯')
+  assert.notEqual(glued, withoutDim(NAMED_ANS))
+  assert.equal(nudgeVerdict(glued).nudge, true, nudgeVerdict(glued).why)
+})
+test('pane: a named pane with text typed is left alone; a dim suggestion in its prompt is not typed text', () => {
+  const plain = withoutDim(NAMED_ANS)
+  assert.equal(nudgeVerdict(plain.replace(/\n❯ \s*\n/, '\n❯ half typed\n')).nudge, false)
+  const suggested = NAMED_ANS.replace(/(\n[^\n]*❯ )/, `$1${ESC}[2mcontinue${ESC}[22m`)
+  assert.notEqual(suggested, NAMED_ANS)
+  assert.equal(nudgeVerdict(withoutDim(suggested)).nudge, true)
+})
+
+// 2.1.346 with no automatic continue armed (autoContinueAtUsageLimit off, "Stop and wait for limit to reset" picked in the
+// limit menu): nothing under the input box, so the "You've hit your 5-hour limit" line over it is all that marks the stop.
+test('pane: a 2.1.346 pane stopped on a 5-hour limit without the automatic continue is picked for a nudge', () => {
+  for (const name of ['rec-2.1.346-unnamed-stopped', 'rec-2.1.346-named-stopped']) {
+    const plain = withoutDim(rec(name))
+    assert.match(plain, /You've hit your 5-hour limit · resets/)
+    assert.doesNotMatch(plain, /continu(?:e|ing) automatically/i)
+    const v = nudgeVerdict(plain)
+    assert.deepEqual({ nudge: v.nudge, limit: v.limit, armed: v.armed, promptFound: v.promptFound, promptEmpty: v.promptEmpty },
+      { nudge: true, limit: 'session', armed: false, promptFound: true, promptEmpty: true }, `${name}: ${v.why}`)
+    assert.equal(v.why, 'stopped on the limit, prompt empty')
+  }
+})
+test('pane: a 2.1.346 pane idle after a normal reply is not picked for a nudge', () => {
+  const v = nudgeVerdict(withoutDim(rec('rec-2.1.346-idle')))
+  assert.equal(v.promptFound, true, v.why)
+  assert.equal(v.promptEmpty, true)
+  assert.equal(v.limit, null)
+  assert.equal(v.nudge, false)
+})
+test('pane: the shared file holds the 2.1.346 screens with and without the automatic continue', () => {
+  for (const n of ['rec-2.1.346-5h-stopped-no-wait', 'rec-2.1.346-weekly-stopped-no-wait', 'rec-2.1.346-5h-armed', 'rec-2.1.346-limit-menu', 'rec-2.1.346-idle', 'win-console-2.1.346-5h-stopped-no-wait']) {
+    assert.ok(SHARED.screens.some((s) => s.name === n), n)
+  }
 })
 
 // ------------------------------------------------------------- headers ----
