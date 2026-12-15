@@ -32,27 +32,74 @@ export const api = axios.create({
 //
 // Tauri only. A browser on the public site must not go probing private
 // addresses: it is pointless there and trips Private Network Access warnings.
-const TAILNET_BASES = ['http://100.96.237.89:8420', 'http://odin:8420']
-const PROBE_MS = 1200
+// VITE_TAILNET_URL (odin's `tailscale serve` HTTPS name, kept in the untracked
+// frontend/.env.production.local because this repo is public) is tried too: it
+// goes through tailscaled's own proxy and MagicDNS, which answers on networks
+// where the raw :8420 listener is slow to come up.
+const TAILNET_BASES = [
+  'http://100.96.237.89:8420',
+  ...(import.meta.env.VITE_TAILNET_URL ? [String(import.meta.env.VITE_TAILNET_URL).replace(/\/+$/, '')] : []),
+  'http://odin:8420',
+]
+// Off the home LAN (a phone hotspot, a carrier network) the first packet to odin
+// has to set up a Tailscale path, which often takes longer than a second. A
+// probe that gave up at 1.2s left the app on Cloudflare for the whole run, and
+// tailnet-only features (Raven) then said they were unavailable.
+const PROBE_MS = 4000
+const REPROBE_MS = 30_000
+
+async function probe(base: string): Promise<string> {
+  const ctl = new AbortController()
+  const timer = setTimeout(() => ctl.abort(), PROBE_MS)
+  try {
+    const r = await fetch(`${base}/healthz`, { signal: ctl.signal, cache: 'no-store' })
+    if (!r.ok) throw new Error(String(r.status))
+    return base
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/** Every candidate at once; the first to answer wins. */
+async function firstTailnetBase(): Promise<string | null> {
+  try { return await Promise.any(TAILNET_BASES.map(probe)) } catch { return null }
+}
+
+let reprobeStarted = false
+// While on Cloudflare, keep looking for odin over the tailnet (every 30s, and
+// on focus or when the network comes back), and move to it once it answers.
+// While on the tailnet, check it still answers and drop back to Cloudflare when
+// it does not, so the dashboard keeps working when the tailnet goes away.
+function startReprobe(): void {
+  if (reprobeStarted || typeof window === 'undefined') return
+  reprobeStarted = true
+  let running = false
+  const check = async () => {
+    if (running) return
+    running = true
+    try {
+      const base = await firstTailnetBase()
+      const want = base ? `${base}/api` : baseURL
+      if (api.defaults.baseURL !== want) {
+        console.info('[api] base moves', { from: api.defaults.baseURL, to: want })
+        api.defaults.baseURL = want
+        window.dispatchEvent(new Event('valkyrie:api-base'))
+      }
+    } finally {
+      running = false
+    }
+  }
+  setInterval(() => void check(), REPROBE_MS)
+  window.addEventListener('online', () => void check())
+  window.addEventListener('focus', () => void check())
+}
 
 export async function resolveApiBase(): Promise<string> {
   if (onTailnet || !isTauri()) return baseURL
-  for (const base of TAILNET_BASES) {
-    const ctl = new AbortController()
-    const timer = setTimeout(() => ctl.abort(), PROBE_MS)
-    try {
-      const r = await fetch(`${base}/healthz`, { signal: ctl.signal, cache: 'no-store' })
-      if (r.ok) {
-        api.defaults.baseURL = `${base}/api`
-        return api.defaults.baseURL
-      }
-    } catch {
-      // unreachable or too slow: try the next candidate, then Cloudflare
-    } finally {
-      clearTimeout(timer)
-    }
-  }
-  return baseURL
+  startReprobe()
+  const base = await firstTailnetBase()
+  if (base) api.defaults.baseURL = `${base}/api`
+  return api.defaults.baseURL ?? baseURL
 }
 
 // Attach the self-hosted app token (if present) to every request.

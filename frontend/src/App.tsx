@@ -130,6 +130,13 @@ const queryClient = new QueryClient({
   },
 })
 
+// The desktop app can move between odin's tailnet address and Cloudflare while it runs
+// (lib/api.ts startReprobe): refetch everything on the new base at once, so a screen that
+// failed on the old one (Raven answers only over the tailnet) recovers without a restart.
+if (typeof window !== 'undefined') {
+  window.addEventListener('valkyrie:api-base', () => { void queryClient.invalidateQueries() })
+}
+
 function PageFallback() {
   return (
     <div className="flex h-40 items-center justify-center text-xs uppercase tracking-[0.3em] text-[var(--color-text-faint)]">

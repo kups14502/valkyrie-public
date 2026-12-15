@@ -1640,8 +1640,11 @@ agents.syncRoster()
   // Raven's own schedule (lib/raven/schedule.ts): a night shift or a day check may start jobs, only in valkyrie or
   // personal on thor, up to the wake's cap, with the job rules after the prompt. Every other gate stays shut.
   {
-    const night = { fromBrendon: false, scheduled: { wake: 'night@2026-12-09', kind: 'night' as const, at: '01:00', day: '2026-12-09' } }
-    const watchRun = { fromBrendon: false, scheduled: { wake: 'watch-0900@2026-12-09', kind: 'watch' as const, at: '09:00', day: '2026-12-09' } }
+    // today's wakes, as a real one always is: takeJob drops the counts of wakes over 3 days old (a fixed 2026-12-09
+    // lost its night count from 12-13 on, when the watch job below was taken, and the backlog read 2 jobs left)
+    const today = schedMod.etParts(Date.now()).day
+    const night = { fromBrendon: false, scheduled: { wake: `night@${today}`, kind: 'night' as const, at: '01:00', day: today } }
+    const watchRun = { fromBrendon: false, scheduled: { wake: `watch-0900@${today}`, kind: 'watch' as const, at: '09:00', day: today } }
     const c0 = created.length
     const t0 = typed.length
     for (const [target, why] of [['work', /never a work area/], ['north', /never a work area/], ['garage', /never a work area/], ['odin-valkyrie', /never odin/]] as const) {
@@ -1657,7 +1660,7 @@ agents.syncRoster()
     const job = created[created.length - 1] as { target?: string; host?: string; label?: string }
     const jobText = typed[typed.length - 1]?.text ?? ''
     check('schedule: a night job in valkyrie starts on thor', !r.isError && created.length === c0 + 1 && job.target === 'valkyrie' && job.host === 'thor'
-      && r.json.scheduled === 'night@2026-12-09' && r.json.jobsLeft === 1, { r, job })
+      && r.json.scheduled === `night@${today}` && r.json.jobsLeft === 1, { r, job })
     check('schedule: its prompt is one line with the job rules after it', jobText.startsWith('Backlog item 1a2b3c: the Sessions page keeps ended panes. Raven\'s night shift started this job')
       && /Tests must pass/.test(jobText) && /never touch his employer's work/.test(jobText) && /thor or mimir, never on odin/.test(jobText) && /api\/raven\/files/.test(jobText), jobText)
     check('schedule: it is watched even when asked not to, with the log steps as its follow-up', watch.getWatch(r.json.pane)?.job === true
@@ -1673,6 +1676,11 @@ agents.syncRoster()
     const watchPane = r.json.pane as string
     r = await call('session_start', { target: 'valkyrie', prompt: 'Watch job 2' }, watchRun)
     check('schedule: a second watch job is over its cap of 1', r.isError && /started its 1 job already/.test(r.text) && created.length === c0 + 3, r)
+    check('schedule: the watch job left the night count alone', schedMod.jobsLeft(night.scheduled) === 0)
+    const old = { wake: `watch-1300@${schedMod.etParts(Date.now() - 4 * 86_400_000).day}`, kind: 'watch' as const, at: '13:00', day: '' }
+    schedMod.takeJob(old)
+    schedMod.takeJob({ wake: `watch-1800@${today}`, kind: 'watch', at: '18:00', day: today })
+    check('schedule: a job taken drops the counts of wakes over 3 days old', schedMod.jobsStarted(old.wake) === 0 && schedMod.jobsLeft(night.scheduled) === 0)
     // the rest of the gates: shut in a scheduled run as in any run he did not start
     const shut: [string, Record<string, unknown>][] = [['media_request', { kind: 'movie', title: 'Heat 2', tmdbId: 5000 }], ['vault_note', { title: 'x', text: 'y' }],
       ['task_add', { text: 'x' }], ['calendar_add', { title: 'x', start: '2026-12-09T12:00' }], ['light_set', { lights: 'Bedroom', state: 'on' }],
@@ -1719,9 +1727,10 @@ agents.syncRoster()
     check('backlog_mark: one started item is not taken twice', r.isError && /started already/.test(r.text), r)
     r = await call('backlog_mark', { item: bugId, mark: 'done', note: 'v0.3.251' }, false)
     check('backlog_mark: done', !r.isError && /- \[x\] Ended panes linger \(added 2026-12-06\) \(done \d{4}-\d{2}-\d{2}: v0\.3\.251\)/.test(note), note)
-    backlogMod.setBacklogIo({ read: async () => ({ ok: false, why: 'thor is not answering' }), copy: async () => null })
+    const offWrites: string[] = []
+    backlogMod.setBacklogIo({ read: async () => ({ ok: false, why: 'thor is not answering' }), write: async (t) => { offWrites.push(t); return { ok: true } }, copy: async () => null })
     r = await call('backlog_add', { section: 'idea', text: 'Something for later on' }, false)
-    check('backlog_add: thor off writes nothing and says so', r.isError && /Nothing is queued/.test(r.text), r)
+    check('backlog_add: thor off writes nothing and says so', r.isError && /Nothing is queued/.test(r.text) && !offWrites.length, r)
     backlogMod.setBacklogIo(null)
 
     const { Readable } = await import('node:stream')
