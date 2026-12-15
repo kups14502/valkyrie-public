@@ -2,14 +2,17 @@
  * The ChatGPT card's reader (src/lib/chatgptUsage.ts): the bridge file a Windows
  * host publishes (Publish-CodexUsage.ps1) becomes the card's view, and every
  * missing, old, failed or signed-out reading is a named state with words,
- * never zeros. Files only, in a temp folder: no network. Runs anywhere:
+ * never zeros. odin's own reading (readOwn) is checked with a stand-in fetch.
+ * Files only, in a temp folder: no network. Runs anywhere:
  *   npx tsx scripts/chatgptUsageSmoke.mts
  */
 import assert from 'node:assert/strict'
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { CHATGPT_STALE_MS, parseDoc, planName, readChatGPTUsage, toUsage } from '../src/lib/chatgptUsage.js'
+// odin's own sign-in is pointed at a folder that does not exist, so readChatGPTUsage reads the bridge files only
+process.env.CHATGPT_CODEX_HOME = path.join(tmpdir(), 'no-such-codex-home')
+const { CHATGPT_STALE_MS, docFromUsage, parseDoc, planName, readChatGPTUsage, readOwn, toUsage } = await import('../src/lib/chatgptUsage.js')
 
 const NOW = Date.parse('2026-12-12T19:00:00Z')
 const iso = (ms: number) => new Date(ms).toISOString().replace(/\.\d+Z$/, 'Z')
@@ -140,6 +143,77 @@ await check('the view carries no token, even if a file had one', () => {
   const u = one({ access_token: 'secret-token-value', tokens: { refresh_token: 'r' } })
   assert.ok(!JSON.stringify(u).includes('secret-token-value'))
   assert.ok(!JSON.stringify(u).includes('refresh_token'))
+})
+
+// ---- odin's own reading
+const WHAM = {
+  email: 'someone@example.com', plan_type: 'prolite',
+  rate_limit: { limit_reached: false, primary_window: { used_percent: 32, limit_window_seconds: 604800, reset_at: Math.floor(NOW / 1000) + 86400 }, secondary_window: null },
+}
+const jwt = (exp: number) => `x.${Buffer.from(JSON.stringify({ exp: Math.floor(exp / 1000) })).toString('base64url')}.y`
+const home = (auth: unknown) => {
+  const d = mkdtempSync(path.join(tmpdir(), 'codex-home-'))
+  writeFileSync(path.join(d, 'auth.json'), JSON.stringify(auth))
+  return d
+}
+const signIn = (exp = NOW + 86400_000) => ({ auth_mode: 'chatgpt', tokens: { access_token: jwt(exp), refresh_token: 'never-sent', account_id: 'acct-1' } })
+const answer = (status: number, body: unknown) => (async () => new Response(JSON.stringify(body), { status })) as typeof fetch
+
+await check('wham/usage becomes a document: week by its length, Pro 100, no 5h', () => {
+  const u = toUsage([docFromUsage(WHAM, 'odin', NOW - MIN)], NOW)
+  assert.equal(u.state, 'ok')
+  assert.equal(u.host, 'odin')
+  assert.equal(u.plan, 'Pro 100')
+  assert.equal(u.quota?.weeklyPct, 32)
+  assert.equal(u.quota?.sessionNone, true)
+  assert.equal(u.quota?.weeklyResetsAt, new Date((Math.floor(NOW / 1000) + 86400) * 1000).toISOString())
+})
+await check('odin reads with its own sign-in: bearer and account id sent to chatgpt.com, refresh token never', async () => {
+  const d = home(signIn())
+  let seen: { url: string; headers: Record<string, string> } | null = null
+  const f = (async (url: string, init: RequestInit) => {
+    seen = { url, headers: init.headers as Record<string, string> }
+    return new Response(JSON.stringify(WHAM), { status: 200 })
+  }) as unknown as typeof fetch
+  try {
+    const doc = await readOwn(d, 'odin', NOW, f)
+    assert.equal(doc?.state, 'ok')
+    assert.equal(doc?.week?.pct, 32)
+    assert.equal(seen!.url, 'https://chatgpt.com/backend-api/wham/usage')
+    assert.match(seen!.headers.Authorization, /^Bearer x\./)
+    assert.equal(seen!.headers['ChatGPT-Account-Id'], 'acct-1')
+    assert.ok(!JSON.stringify(seen).includes('never-sent'))
+    assert.ok(!JSON.stringify(doc).includes('never-sent') && !JSON.stringify(doc).includes('Bearer'))
+  } finally { rmSync(d, { recursive: true, force: true }) }
+})
+await check('odin: no sign-in file is no document (bridge only); expired and refused are named, never zeros', async () => {
+  assert.equal(await readOwn(path.join(tmpdir(), 'no-such-codex-home'), 'odin', NOW, answer(200, WHAM)), null)
+  const old = home(signIn(NOW - MIN))
+  const ok = home(signIn())
+  try {
+    let called = false
+    const never = (async () => { called = true; return new Response('{}') }) as typeof fetch
+    assert.equal((await readOwn(old, 'odin', NOW, never))?.state, 'expired')
+    assert.equal(called, false, 'an expired token was sent')
+    assert.equal((await readOwn(ok, 'odin', NOW, answer(401, {})))?.state, 'expired')
+    const e = await readOwn(ok, 'odin', NOW, answer(502, {}))
+    assert.equal(e?.state, 'error')
+    assert.equal(e?.why, 'ChatGPT answered 502')
+    assert.equal(toUsage([e!], NOW).quota, null)
+  } finally { rmSync(old, { recursive: true, force: true }); rmSync(ok, { recursive: true, force: true }) }
+})
+await check('odin fresh beats an old mimir file: no Stale line when mimir is away', () => {
+  const m = parseDoc(JSON.stringify(doc({ ts: iso(NOW - 40 * MIN), lastOkAt: iso(NOW - 40 * MIN) })))!
+  const u = toUsage([m, docFromUsage(WHAM, 'odin', NOW - MIN)], NOW)
+  assert.equal(u.host, 'odin')
+  assert.equal(u.state, 'ok')
+  assert.equal(u.note, null)
+})
+await check('odin expired, mimir fresh: mimir\'s numbers are shown', () => {
+  const o = { host: 'odin', ts: NOW, state: 'expired' as const, why: 'x', plan: null, email: null, limitReached: false, five: null, week: null, lastOkAt: null }
+  const u = toUsage([o, parseDoc(JSON.stringify(doc()))!], NOW)
+  assert.equal(u.host, 'mimir')
+  assert.equal(u.state, 'ok')
 })
 
 console.log(`chatgptUsageSmoke: ${n} passed`)

@@ -140,11 +140,16 @@ export async function enablePush(): Promise<{ id: string }> {
   const existing = await reg.pushManager.getSubscription()
   // A subscription made against a different VAPID key can never be delivered
   // to, and the browser refuses to re-subscribe over it, so drop it first.
+  const existingId = existing ? await endpointId(existing.endpoint) : ''
   if (existing) {
     const same = existing.options?.applicationServerKey
       && btoa(String.fromCharCode(...new Uint8Array(existing.options.applicationServerKey)))
         === btoa(String.fromCharCode(...urlBase64ToUint8Array(status.publicKey)))
-    if (!same) await existing.unsubscribe()
+    // One the server no longer lists was dropped there, almost always because the push service answered
+    // 404/410 (Apple's "Unregistered" after the device went quiet). subscribe() would hand that same dead
+    // endpoint back, so a fresh one is made instead (2026-12-15: the iPhone's row was dropped on a 410).
+    const known = (status.subscriptions ?? []).some((s) => s.id === existingId)
+    if (!same || !known) await existing.unsubscribe()
   }
 
   const sub = await reg.pushManager.subscribe({

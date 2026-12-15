@@ -1,21 +1,35 @@
 import { promises as fs } from 'node:fs'
+import { homedir } from 'node:os'
 import path from 'node:path'
 
 // The ChatGPT subscription (the one Codex CLI signs in with), shown beside the
 // Claude accounts on the AI usage cards. Shown only: it is never in aiClients,
 // so the Claude account switcher, its rotation and the alerts never see it.
 //
-// Transport is the host-stats bridge (routes/hosts.ts): a Windows host that
-// holds a Codex sign-in runs Publish-CodexUsage.ps1 every 5 minutes. That script
-// asks the ChatGPT backend for the subscription's usage with Codex's own sign-in
-// (the request Codex's /status makes: no API key, no paid credits) and writes a
-// small JSON with no token in it to bifrost/codex-usage/<host>.json. odin only
-// reads that file off its own disk. The token never leaves the host it lives on.
+// Read on odin, like the Claude subscriptions (2026-12-15: the card went stale
+// whenever mimir was off the home network). odin keeps a copy of the Codex
+// sign-in in CHATGPT_CODEX_HOME (default ~/.codex-accounts/chatgpt/auth.json,
+// beside ~/.claude-accounts, mode 600) and asks the ChatGPT backend for the
+// subscription's usage itself, at most every 5 minutes: the request Codex's
+// /status makes, no API key, no paid credits.
 //
-// The file is written by another machine, so every field is re-validated, and a
-// missing, old or failed reading comes back as a named state, never as zeros.
+// odin never refreshes that sign-in. The copy is thor's ~/.codex-plus one, and
+// a refresh rotates the refresh token, so the next refresh on thor would post a
+// spent token and the whole sign-in would be revoked. Thor's Codex refreshes it
+// on its own runs; an hourly odin user timer copies the newer token over,
+// read-only over SFTP.
+//
+// Fallback: the old host bridge. A Windows host that holds a Codex sign-in
+// (mimir, Publish-CodexUsage.ps1) writes bifrost/codex-usage/<host>.json. Those
+// files are written by another machine, so every field is re-validated. The
+// newest good reading of all of them wins, and a missing, old or failed reading
+// comes back as a named state, never as zeros.
 
 const USAGE_DIR = process.env.CODEX_USAGE_DIR || '/home/brendon/bifrost/codex-usage'
+const CODEX_HOME = process.env.CHATGPT_CODEX_HOME || path.join(homedir(), '.codex-accounts', 'chatgpt')
+const USAGE_URL = 'https://chatgpt.com/backend-api/wham/usage'
+/** odin's own reading is taken at most this often (the Claude cards' cache is 5 minutes too) */
+const OWN_TTL_MS = 5 * 60_000
 
 // The publisher runs every 5 minutes; past this the reading is no longer live.
 export const CHATGPT_STALE_MS = 20 * 60_000
@@ -161,13 +175,94 @@ export function toUsage(docs: Doc[], now = Date.now()): ChatGPTUsage {
   }
 }
 
-/** Every host's document from the bridge folder, then the card's view of them. Never throws. */
+// ---- odin's own reading -------------------------------------------------------------------
+
+type Json = Record<string, unknown>
+const obj = (v: unknown): Json | null => (v && typeof v === 'object' && !Array.isArray(v) ? v as Json : null)
+const isoSec = (sec: unknown): string | null =>
+  (typeof sec === 'number' && Number.isFinite(sec) && sec > 0 ? new Date(sec * 1000).toISOString() : null)
+
+/** The ChatGPT backend's wham/usage answer as a bridge document (the shape Publish-CodexUsage.ps1 writes). */
+export function docFromUsage(u: unknown, host: string, ts: number): Doc {
+  const j = obj(u) ?? {}
+  const rl = obj(j.rate_limit)
+  let five: Win | null = null
+  let week: Win | null = null
+  // each window by its length, not its slot: about 5 hours and about a week
+  for (const raw of [rl?.primary_window, rl?.secondary_window]) {
+    const w = obj(raw)
+    if (!w || typeof w.used_percent !== 'number' || !Number.isFinite(w.used_percent)) continue
+    const win: Win = { pct: Math.max(0, Math.min(100, w.used_percent)), resetsAt: isoSec(w.reset_at) }
+    if (typeof w.limit_window_seconds === 'number' && w.limit_window_seconds >= 86_400) { if (!week) week = win }
+    else if (!five) five = win
+  }
+  return {
+    host, ts, state: 'ok', why: null,
+    plan: str(j.plan_type, 40), email: str(j.email), limitReached: rl?.limit_reached === true,
+    five, week, lastOkAt: ts,
+  }
+}
+
+const jwtExp = (jwt: string): number | null => {
+  try {
+    const c = JSON.parse(Buffer.from(jwt.split('.')[1] ?? '', 'base64url').toString('utf8')) as Json
+    return typeof c.exp === 'number' ? c.exp * 1000 : null
+  } catch { return null }
+}
+
+/** One reading with odin's copy of the sign-in. The token is only sent to chatgpt.com; nothing here logs or keeps it. */
+export async function readOwn(home = CODEX_HOME, host = 'odin', now = Date.now(), fetchImpl: typeof fetch = fetch): Promise<Doc | null> {
+  const fail = (state: Doc['state'], why: string): Doc =>
+    ({ host, ts: now, state, why, plan: null, email: null, limitReached: false, five: null, week: null, lastOkAt: null })
+  let auth: Json | null
+  try { auth = obj(JSON.parse(await fs.readFile(path.join(home, 'auth.json'), 'utf8'))) } catch { return null } // no sign-in here: bridge only
+  const tok = obj(auth?.tokens)
+  const access = typeof tok?.access_token === 'string' ? tok.access_token : null
+  if (auth?.auth_mode !== 'chatgpt' || !access) return fail('signed_out', 'odin\'s Codex sign-in is not a ChatGPT one')
+  const exp = jwtExp(access)
+  if (exp !== null && now >= exp) return fail('expired', 'odin\'s copy of the Codex sign-in expired; it renews when thor\'s Codex runs')
+  const headers: Record<string, string> = { Authorization: `Bearer ${access}`, 'User-Agent': 'codex_cli_rs', originator: 'codex_cli_rs' }
+  if (typeof tok?.account_id === 'string') headers['ChatGPT-Account-Id'] = tok.account_id
+  let resp: Response
+  try {
+    resp = await fetchImpl(USAGE_URL, { headers, signal: AbortSignal.timeout(20_000) })
+  } catch {
+    return fail('error', 'ChatGPT did not answer')
+  }
+  if (resp.status === 401 || resp.status === 403) return fail('expired', `ChatGPT refused the sign-in (${resp.status})`)
+  if (!resp.ok) return fail('error', `ChatGPT answered ${resp.status}`)
+  try { return docFromUsage(await resp.json(), host, now) } catch { return fail('error', 'ChatGPT sent no usage') }
+}
+
+let own: { at: number; doc: Doc | null; good: Doc | null } | null = null
+let ownInFlight: Promise<void> | null = null
+
+/** odin's reading, taken at most every OWN_TTL_MS; a failed one keeps the last good numbers as lastOk, like the bridge. */
+async function ownDoc(now = Date.now()): Promise<Doc | null> {
+  if (!own || now - own.at >= OWN_TTL_MS) {
+    ownInFlight ??= (async () => {
+      const d = await readOwn().catch(() => null)
+      const good = d?.state === 'ok' ? d : own?.good ?? null
+      own = { at: Date.now(), doc: d, good }
+    })().finally(() => { ownInFlight = null })
+    // the first reading is waited for; later ones refresh behind the cached one
+    if (!own) await ownInFlight
+  }
+  const d = own?.doc ?? null
+  if (!d || d.state === 'ok' || !own?.good) return d
+  const g = own.good
+  return { ...d, plan: d.plan ?? g.plan, email: d.email ?? g.email, five: g.five, week: g.week, lastOkAt: g.lastOkAt }
+}
+
+/** odin's own reading plus every host's document from the bridge folder, then the card's view of them. Never throws. */
 export async function readChatGPTUsage(dir = USAGE_DIR, now = Date.now()): Promise<ChatGPTUsage> {
   const docs: Doc[] = []
+  const mine = await ownDoc(now).catch(() => null)
+  if (mine) docs.push(mine)
   let names: string[] = []
   try { names = await fs.readdir(dir) } catch { names = [] }
   for (const name of names) {
-    if (!/^[a-z0-9-]{1,40}\.json$/.test(name)) continue
+    if (!/^[a-z0-9-]{1,40}\.json$/.test(name) || name === 'odin.json') continue
     const p = path.join(dir, name)
     try {
       const st = await fs.stat(p)
