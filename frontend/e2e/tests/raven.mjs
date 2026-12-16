@@ -193,7 +193,7 @@ export function ravenBackend(page, { filler = 0, replyMs = 400, down = false, un
     // Needs you: empty unless a test sets it (never the live list); its checks and put-backs
     needs: { items: [], done: [], count: 0 }, needsDone: [], needsReopen: [],
     settings: {
-      engine: 'claude', model: 'auto', effort: 'auto',
+      engine: 'claude', chatgpt: { model: 'gpt-6.3-astra', effort: 'medium' }, model: 'auto', effort: 'auto',
       rules: { simple: { model: 'sonnet', effort: 'low' }, complex: { model: 'opus', effort: 'high' }, voice: { model: 'sonnet', effort: 'low' }, background: { model: 'sonnet', effort: 'low' } },
     },
     models: [
@@ -204,7 +204,15 @@ export function ravenBackend(page, { filler = 0, replyMs = 400, down = false, un
       { key: 'fable', id: 'claude-fable-5-1', label: 'Fable 5.1', unavailable: 'needs usage credits', fallback: 'Opus 5.5' },
     ],
     // the ChatGPT engine (backend lib/raven/engine.ts): its model in the picker
-    chatgpt: { model: 'gpt-6.3-astra', label: 'GPT-6.3-Astra' },
+    chatgpt: {
+      model: 'gpt-6.3-astra', label: 'GPT-6.3-Astra',
+      // Codex's listed models for his sign-in (backend chatgptModels), each with the efforts a Raven run can use
+      models: [
+        { id: 'gpt-6.3-astra', label: 'GPT-6.3-Astra', efforts: ['low', 'medium', 'high', 'xhigh', 'max'], defaultEffort: 'medium' },
+        { id: 'gpt-6.2-sol', label: 'GPT-6.2-Sol', efforts: ['low', 'medium', 'high', 'xhigh', 'max'], defaultEffort: 'low' },
+        { id: 'gpt-6-luna', label: 'GPT-6-Luna', efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' },
+      ],
+    },
   }
   const bump = () => { st.seq++ }
   const unreadNow = () => (st.lastRead === undefined ? st.unread : st.messages.filter((m) => m.id > st.lastRead && m.author !== 'brendon').length)
@@ -324,6 +332,7 @@ export function ravenBackend(page, { filler = 0, replyMs = 400, down = false, un
       st.picks.push(j)
       const next = { ...st.settings, rules: { ...st.settings.rules } }
       if (j.engine) next.engine = j.engine
+      if (j.chatgpt) next.chatgpt = { ...next.chatgpt, ...j.chatgpt }
       if (j.model) next.model = j.model
       if (j.effort) next.effort = j.effort
       for (const [k, v] of Object.entries(j.rules ?? {})) next.rules[k] = { ...next.rules[k], ...v }
@@ -3015,6 +3024,88 @@ export function ravenTests() {
         await page.tap({ sel: '.rv .rv-menu[aria-label="Engine"] [role="menuitemradio"]', index: 0 }, { wait: 40_000 })
         await until(page, () => document.querySelector('.rv')?.dataset.rvTone === 'claude', 'the Raven tab did not go back to orange')
         t.check(st.settings.engine === 'claude', `the fake's engine is ${st.settings.engine}`)
+      },
+    })
+  }
+
+  // ENGINE MODELS (Brendon, 2026-12-15: "when i switched to chatgpt the model options didnt change"): with ChatGPT
+  // picked the model and effort pills and menus are his ChatGPT pick and Codex's models only (no Claude model, no
+  // Automatic, no Automatic rules), they change at once on the switch, each engine keeps its own pick, and a pick
+  // saves as { chatgpt }. Screenshots of each open model menu (phone, ipad, desktop)
+  for (const device of ['phone', 'ipad', 'desktop']) {
+    tests.push({
+      name: `raven:engine-models:${device}`,
+      group: 'raven',
+      device,
+      timeout: 240_000,
+      async run(t) {
+        const page = await t.page()
+        const st = ravenBackend(page)
+        st.settings = { ...st.settings, model: 'fable-5-2', effort: 'auto' }
+        await page.goto(ROUTE)
+        await threadUp(page)
+        await until(page, () => document.querySelectorAll('.rv .rv-compose .rv-pickb').length === 3, 'the three pick buttons did not show')
+        const snap = () => page.eval(() => {
+          const menu = document.querySelector('.rv .rv-menu')
+          return {
+            pills: [...document.querySelectorAll('.rv .rv-compose .rv-pickb')].map((b) => b.innerText.trim()),
+            menu: menu?.getAttribute('aria-label') ?? '',
+            items: menu ? [...menu.querySelectorAll('[role="menuitemradio"],[role="menuitem"]')].map((i) => `${i.querySelector('.rv-menu-label')?.textContent ?? i.textContent.trim()}${i.getAttribute('aria-checked') === 'true' ? '*' : ''}`) : [],
+          }
+        })
+        const openMenu = async (index, label) => {
+          await page.tap({ sel: '.rv .rv-compose .rv-pickb', index }, { wait: 40_000 })
+          await until(page, (l) => document.querySelector('.rv .rv-menu')?.getAttribute('aria-label') === l, `the ${label} menu did not open`, [label])
+          await sleep(300)
+        }
+        const CLAUDE = ['Automatic', 'Opus 5.5', 'Sonnet 5.5', 'Haiku 5.5', 'Fable 5.2*', 'Fable 5.1', 'Automatic rules']
+        // Claude: the Claude list, his Fable 5.2 checked
+        let s = await snap()
+        t.check(JSON.stringify(s.pills) === JSON.stringify(['Fable 5.2', 'auto', 'Claude']), `on Claude the pills read ${JSON.stringify(s.pills)}`)
+        await openMenu(0, 'Model')
+        s = await snap()
+        t.check(JSON.stringify(s.items) === JSON.stringify(CLAUDE), `on Claude the model menu reads ${JSON.stringify(s.items)}`)
+        if (t.env?.shots) await page.screenshot(`${t.env.shots}/raven_models_claude_${device}.png`)
+        await page.key('Escape')
+        // switch to ChatGPT: the pills change at once, no reload
+        await openMenu(2, 'Engine')
+        await page.tap({ sel: '.rv .rv-menu[aria-label="Engine"] [role="menuitemradio"]', index: 1 }, { wait: 40_000 })
+        await until(page, () => [...document.querySelectorAll('.rv .rv-compose .rv-pickb')][0]?.textContent.includes('GPT-6.3-Astra'), 'the model pill did not turn to GPT-6.3-Astra on the switch')
+        s = await snap()
+        t.check(JSON.stringify(s.pills) === JSON.stringify([device === 'phone' ? '6.3-Astra' : 'GPT-6.3-Astra', 'medium', 'ChatGPT']), `on ChatGPT the pills read ${JSON.stringify(s.pills)}`)
+        await openMenu(0, 'ChatGPT model')
+        s = await snap()
+        t.check(JSON.stringify(s.items) === JSON.stringify(['GPT-6.3-Astra*', 'GPT-6.2-Sol', 'GPT-6-Luna']), `on ChatGPT the model menu reads ${JSON.stringify(s.items)} (no Claude model, no Automatic)`)
+        if (t.env?.shots) await page.screenshot(`${t.env.shots}/raven_models_chatgpt_${device}.png`)
+        // pick GPT-6-Luna, then its effort: only the levels it takes
+        await page.tap({ sel: '.rv .rv-menu[aria-label="ChatGPT model"] [role="menuitemradio"]', index: 2 }, { wait: 40_000 })
+        await waitFor(() => st.picks.some((p) => p.chatgpt?.model === 'gpt-6-luna'), 20_000, 'POST /api/raven/settings with the ChatGPT model')
+        await until(page, () => [...document.querySelectorAll('.rv .rv-compose .rv-pickb')][0]?.textContent.includes('GPT-6-Luna'), 'the model pill did not show GPT-6-Luna')
+        await openMenu(1, 'ChatGPT effort')
+        s = await snap()
+        t.check(JSON.stringify(s.items) === JSON.stringify(['Low', 'Medium*', 'High']), `GPT-6-Luna's effort menu reads ${JSON.stringify(s.items)}`)
+        if (t.env?.shots) await page.screenshot(`${t.env.shots}/raven_effort_chatgpt_${device}.png`)
+        await page.tap({ sel: '.rv .rv-menu[aria-label="ChatGPT effort"] [role="menuitemradio"]', index: 2 }, { wait: 40_000 })
+        await waitFor(() => st.picks.some((p) => p.chatgpt?.effort === 'high'), 20_000, 'POST /api/raven/settings with the ChatGPT effort')
+        t.check(JSON.stringify(st.settings.chatgpt) === JSON.stringify({ model: 'gpt-6-luna', effort: 'high' }) && st.settings.model === 'fable-5-2' && st.settings.effort === 'auto',
+          `the saved pick is ${JSON.stringify(st.settings)}`)
+        // back to Claude: his Claude pick as he left it; then ChatGPT again: his ChatGPT pick
+        await openMenu(2, 'Engine')
+        await page.tap({ sel: '.rv .rv-menu[aria-label="Engine"] [role="menuitemradio"]', index: 0 }, { wait: 40_000 })
+        await until(page, () => [...document.querySelectorAll('.rv .rv-compose .rv-pickb')][0]?.textContent.trim() === 'Fable 5.2', 'the model pill did not go back to Fable 5.2')
+        s = await snap()
+        t.check(JSON.stringify(s.pills) === JSON.stringify(['Fable 5.2', 'auto', 'Claude']), `back on Claude the pills read ${JSON.stringify(s.pills)}`)
+        await openMenu(0, 'Model')
+        s = await snap()
+        t.check(JSON.stringify(s.items) === JSON.stringify(CLAUDE), `back on Claude the model menu reads ${JSON.stringify(s.items)}`)
+        await page.key('Escape')
+        await openMenu(2, 'Engine')
+        await page.tap({ sel: '.rv .rv-menu[aria-label="Engine"] [role="menuitemradio"]', index: 1 }, { wait: 40_000 })
+        await until(page, () => [...document.querySelectorAll('.rv .rv-compose .rv-pickb')][0]?.textContent.includes('GPT-6-Luna'), 'ChatGPT again did not show his GPT-6-Luna')
+        s = await snap()
+        t.check(JSON.stringify(s.pills) === JSON.stringify([device === 'phone' ? '6-Luna' : 'GPT-6-Luna', 'high', 'ChatGPT']), `ChatGPT again: the pills read ${JSON.stringify(s.pills)}`)
+        await openMenu(2, 'Engine')
+        await page.tap({ sel: '.rv .rv-menu[aria-label="Engine"] [role="menuitemradio"]', index: 0 }, { wait: 40_000 })
       },
     })
   }

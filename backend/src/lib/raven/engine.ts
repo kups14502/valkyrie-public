@@ -4,7 +4,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import path from 'node:path'
-import { getAgent, listMessages, type AgentEvent, type Message } from '../agentsStore.js'
+import { bump, getAgent, listMessages, type AgentEvent, type Message } from '../agentsStore.js'
 import { AREAS } from '../projectAreas.js'
 import { MIXABLE_AREAS } from '../projectTypes.js'
 import { CONF_DIR, workConf } from '../workConfig.js'
@@ -47,6 +47,127 @@ const FOLLOW_UP_MS = 30 * 60_000
 export function chatgptLabel(id: string): string {
   return id.split('-').map((p, i) => (i === 0 ? p.toUpperCase() : p[0].toUpperCase() + p.slice(1))).join('-')
 }
+
+// ------------------------------------------------------------ models ----
+//
+// The ChatGPT models the Raven tab offers (Brendon, 2026-12-15: "when i switched to chatgpt the model options didnt
+// change"): Codex's own catalog for his sign-in (`codex debug models`), the models it lists (not the hidden ones),
+// each with the reasoning levels it takes that a Raven run can use (low to max: "ultra" hands work to subagents and
+// "persistent" works for hours, and a Raven run has neither). Read from Codex once a day into a cache file; until the
+// first read, and when Codex cannot be asked, the list below, each model proven with a real run on 2026-12-15.
+
+/** Raven's efforts, the only ones a ChatGPT pick may take. */
+const RUN_EFFORTS: RavenEffort[] = ['low', 'medium', 'high', 'xhigh', 'max']
+export type ChatgptModel = { id: string; label: string; efforts: RavenEffort[]; defaultEffort: RavenEffort; unavailable?: string }
+
+const ALL: RavenEffort[] = RUN_EFFORTS
+/** Codex 0.178.0's listed models for his ChatGPT Pro sign-in, each run for real on 2026-12-15 (all answered). */
+export const PROVEN_CHATGPT_MODELS: ChatgptModel[] = [
+  { id: 'gpt-6.3-astra', label: 'GPT-6.3-Astra', efforts: ALL, defaultEffort: 'medium' },
+  { id: 'gpt-6.2-astra', label: 'GPT-6.2-Astra', efforts: ALL, defaultEffort: 'low' },
+  { id: 'gpt-6.2-sol', label: 'GPT-6.2-Sol', efforts: ALL, defaultEffort: 'low' },
+  { id: 'gpt-6.1-terra', label: 'GPT-6.1 Terra', efforts: ALL, defaultEffort: 'low' },
+  { id: 'gpt-6.1-sol', label: 'GPT-6.1-Sol', efforts: ALL, defaultEffort: 'low' },
+  { id: 'gpt-6-astra', label: 'GPT-6-Astra', efforts: ALL, defaultEffort: 'medium' },
+  { id: 'gpt-6-sol', label: 'GPT-6-Sol', efforts: ALL, defaultEffort: 'medium' },
+  { id: 'gpt-6-luna', label: 'GPT-6-Luna', efforts: ALL, defaultEffort: 'medium' },
+  { id: 'gpt-5.6-luna', label: 'GPT-5.6-Luna', efforts: ALL, defaultEffort: 'medium' },
+]
+const CATALOG_FILE = process.env.RAVEN_CODEX_CATALOG || path.join(path.dirname(RUNS_DIR), 'models.json')
+const CATALOG_MAX_AGE_MS = 24 * 60 * 60_000
+let catalog: { at: number; models: ChatgptModel[] } | null = null
+let catalogReading: Promise<void> | null = null
+/** models a run refused as unknown or not allowed, with why (cleared when Codex's catalog is read again) */
+const refused = new Map<string, string>()
+
+/** The listed models of a `codex debug models` answer, as the picker shows them; null when it is not one. */
+export function parseCatalog(raw: string): ChatgptModel[] | null {
+  try {
+    const d = JSON.parse(raw) as { models?: { slug?: unknown; display_name?: unknown; visibility?: unknown; default_reasoning_level?: unknown; supported_reasoning_levels?: { effort?: unknown }[] }[] }
+    if (!Array.isArray(d.models)) return null
+    const out: ChatgptModel[] = []
+    for (const m of d.models) {
+      if (typeof m.slug !== 'string' || !/^[\w.-]{1,60}$/.test(m.slug) || m.visibility !== 'list') continue
+      const levels = (m.supported_reasoning_levels ?? []).map((l) => l?.effort)
+      const efforts = RUN_EFFORTS.filter((e) => levels.includes(e))
+      if (!efforts.length) continue
+      const def = RUN_EFFORTS.includes(m.default_reasoning_level as RavenEffort) && efforts.includes(m.default_reasoning_level as RavenEffort)
+        ? m.default_reasoning_level as RavenEffort : efforts.includes('medium') ? 'medium' : efforts[0]
+      out.push({ id: m.slug, label: typeof m.display_name === 'string' && m.display_name.trim() ? m.display_name.trim().slice(0, 40) : chatgptLabel(m.slug), efforts, defaultEffort: def })
+    }
+    return out.length ? out : null
+  } catch {
+    return null
+  }
+}
+
+/** Ask Codex for its catalog (a sign-in copy that cannot refresh, as a run has), into the cache file. */
+async function readCatalog(): Promise<void> {
+  if (!chatgptReady().ok) return
+  const auth = readSignin()
+  if (!auth) return
+  const home = path.join(RUNS_DIR, `catalog-${randomUUID()}`)
+  await mkdir(RUNS_DIR, { recursive: true, mode: 0o700 })
+  await mkdir(home, { mode: 0o700 })
+  try {
+    const copy: Auth = { ...auth, OPENAI_API_KEY: null, tokens: { ...auth.tokens, refresh_token: 'odin-raven-no-refresh' }, last_refresh: new Date().toISOString() }
+    await writeFile(path.join(home, 'auth.json'), JSON.stringify(copy), { mode: 0o600 })
+    await writeFile(path.join(home, 'config.toml'), 'check_for_update_on_startup = false\n', { mode: 0o600 })
+    const raw = await new Promise<string>((resolve) => {
+      const child = spawn(CODEX_BIN, ['debug', 'models'], { cwd: home, env: codexEnv(home), stdio: ['ignore', 'pipe', 'ignore'] })
+      let out = ''
+      const timer = setTimeout(() => child.kill('SIGKILL'), 60_000)
+      child.stdout.on('data', (d: Buffer) => { if (out.length < 2_000_000) out += d.toString('utf8') })
+      child.on('error', () => { clearTimeout(timer); resolve('') })
+      child.on('close', (c) => { clearTimeout(timer); resolve(c === 0 ? out : '') })
+    })
+    const models = parseCatalog(raw)
+    if (!models) { console.warn('[raven] codex debug models gave no listed models; keeping the list Raven has'); return }
+    catalog = { at: Date.now(), models }
+    refused.clear()
+    await writeFile(CATALOG_FILE, JSON.stringify(catalog), { mode: 0o600 })
+    // every open app re-reads Raven through the Messages long-poll
+    bump()
+  } finally {
+    await rm(home, { recursive: true, force: true }).catch(() => {})
+  }
+}
+
+/**
+ * The ChatGPT models the picker offers, the default first if Codex lists it, each with why a run refused it lately.
+ * Never waits: a stale or missing list is read again from Codex in the background, and the change reaches the app.
+ */
+export function chatgptModels(): ChatgptModel[] {
+  if (!catalog) {
+    try {
+      const c = JSON.parse(readFileSync(CATALOG_FILE, 'utf8')) as { at?: unknown; models?: unknown }
+      const models = Array.isArray(c.models) ? (c.models as ChatgptModel[]).filter((m) => m && typeof m.id === 'string' && Array.isArray(m.efforts) && m.efforts.length) : []
+      if (typeof c.at === 'number' && models.length) catalog = { at: c.at, models }
+    } catch { /* not read yet */ }
+  }
+  if ((!catalog || Date.now() - catalog.at > CATALOG_MAX_AGE_MS) && !catalogReading && !process.env.RAVEN_CODEX_NO_CATALOG) {
+    catalogReading = readCatalog().catch((e) => console.warn(`[raven] reading Codex's model list failed: ${(e as Error).message}`)).finally(() => { catalogReading = null })
+  }
+  const list = catalog?.models ?? PROVEN_CHATGPT_MODELS
+  return list.map((m) => (refused.has(m.id) ? { ...m, unavailable: refused.get(m.id) } : m))
+}
+
+/** The ChatGPT model and effort a run gets from his pick: a model no longer offered (or refused) is the default, an effort it does not take is its own default. */
+export function chatgptPick(pick: { model?: string; effort?: RavenEffort } | undefined): { model: string; effort: RavenEffort } {
+  const list = chatgptModels()
+  const usable = (id: string | undefined) => list.find((m) => m.id === id && !m.unavailable)
+  const m = usable(pick?.model) ?? usable(CHATGPT_MODEL) ?? list.find((x) => !x.unavailable) ?? PROVEN_CHATGPT_MODELS[0]
+  const effort = pick?.effort && m.efforts.includes(pick.effort) ? pick.effort : m.defaultEffort
+  return { model: m.id, effort }
+}
+
+/** A run refused this model (unknown, or not on his plan): the picker shows why and runs fall back to the default. */
+export function markChatgptRefused(model: string, why: string): void {
+  if (model !== CHATGPT_MODEL) refused.set(model, why.slice(0, 120))
+}
+
+/** Whether a Codex failure says the model itself was refused (not a passing error). */
+export const isModelRefusal = (m: string): boolean => /model.{0,80}(not supported|not found|does not exist|unknown|not available|no access)/i.test(m)
 
 // ---------------------------------------------------------- work check ----
 
@@ -340,7 +461,7 @@ export async function runCodex(o: {
 }
 
 /** For tests: forget the vault client list held in memory. */
-export const resetEngineCaches = (): void => { clientCache = null }
+export const resetEngineCaches = (): void => { clientCache = null; catalog = null; refused.clear() }
 /** For the undo and tests: make sure the runs folder is private. */
 export async function ensureRunsDir(): Promise<void> {
   await mkdir(RUNS_DIR, { recursive: true, mode: 0o700 })

@@ -175,6 +175,12 @@ const dir = ${JSON.stringify(stub)}
 const args = process.argv.slice(2)
 const home = process.env.CODEX_HOME
 const readJson = (f, d) => { try { return JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')) } catch { return d } }
+if (args[0] === 'debug' && args[1] === 'models') {
+  // Codex's catalog: codex-catalog.json, with the sign-in copy it was given kept for the check
+  fs.writeFileSync(path.join(dir, 'last-catalog.json'), JSON.stringify({ refresh: JSON.parse(fs.readFileSync(path.join(home, 'auth.json'), 'utf8')).tokens.refresh_token }))
+  process.stdout.write(JSON.stringify(readJson('codex-catalog.json', { models: [] })))
+  process.exit(0)
+}
 const cfg = fs.readFileSync(path.join(home, 'config.toml'), 'utf8')
 const auth = JSON.parse(fs.readFileSync(path.join(home, 'auth.json'), 'utf8'))
 const url = JSON.parse(/^url = (".*")$/m.exec(cfg)[1])
@@ -218,6 +224,13 @@ writeSignin(Date.now() + 5 * 86_400_000)
 const clientsDir = path.join(stub, 'vault-clients')
 fs.mkdirSync(clientsDir, { recursive: true })
 for (const f of ['Bluebird Clinic.md', 'Example Partners (EXP&Co).md', 'Index MOC.md']) fs.writeFileSync(path.join(clientsDir, f), '# note')
+// Codex's catalog: two listed models (one without max, and with ultra and persistent Raven cannot use) and a hidden one
+const lv = (...e: string[]) => e.map((effort) => ({ effort, description: effort }))
+w('codex-catalog.json', JSON.stringify({ models: [
+  { slug: 'gpt-6.3-astra', display_name: 'GPT-6.3-Astra', visibility: 'list', default_reasoning_level: 'medium', supported_reasoning_levels: lv('low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent') },
+  { slug: 'gpt-6-luna', display_name: 'GPT-6-Luna', visibility: 'list', default_reasoning_level: 'medium', supported_reasoning_levels: lv('low', 'medium', 'high') },
+  { slug: 'gpt-reserve', display_name: 'GPT-Reserve', visibility: 'hide', default_reasoning_level: 'medium', supported_reasoning_levels: lv('low', 'medium') },
+] }))
 const codexQueue = (...entries: unknown[]) => w('codex-queue.json', JSON.stringify(entries))
 const codexCount = (): number => rj('codex-count.json', 0)
 const lastCodex = (): any => rj('last-codex.json', {})
@@ -1298,6 +1311,36 @@ check('restart: its message runs once more, as his (router ran, replyTo kept)', 
   check('engine: an unknown engine is refused', est === 400 && pickMod.ravenSettings().engine === 'claude', est)
   ;[est, ev] = await j('POST', '/raven/settings', { engine: 'chatgpt' })
   check('engine: ChatGPT saved, the rest of the pick kept', est === 200 && ev.settings.engine === 'chatgpt' && ev.settings.rules.complex.model === 'opus', ev.settings)
+
+  const engineMod0 = await import('../src/lib/raven/engine.ts')
+  // his ChatGPT pick (2026-12-15, "when i switched to chatgpt the model options didnt change"): Codex's own list, kept apart from the Claude pick
+  await until(() => fs.existsSync(path.join(stub, 'models.json')))
+  ;[est, ev] = await j('GET', '/raven/settings')
+  const ids = (ev.chatgpt?.models ?? []).map((m: any) => m.id)
+  check('chatgpt models: Codex\'s listed models only, the hidden one left out', ids.join() === 'gpt-6.3-astra,gpt-6-luna', ev.chatgpt?.models)
+  const astra = ev.chatgpt.models[0], luna = ev.chatgpt.models[1]
+  check('chatgpt models: the efforts a Raven run can use (no ultra, no persistent), per model', astra.efforts.join() === 'low,medium,high,xhigh,max' && luna.efforts.join() === 'low,medium,high'
+    && astra.defaultEffort === 'medium', ev.chatgpt.models)
+  check('chatgpt models: read with a sign-in copy that cannot refresh', rj('last-catalog.json', {}).refresh === 'odin-raven-no-refresh'
+    && JSON.parse(fs.readFileSync(path.join(signinHome, 'auth.json'), 'utf8')).tokens.refresh_token === 'HIS-REAL-REFRESH', rj('last-catalog.json', {}))
+  check('chatgpt pick: GPT-6.3-Astra at its default effort to start', ev.settings.chatgpt?.model === 'gpt-6.3-astra' && ev.settings.chatgpt.effort === 'medium', ev.settings.chatgpt)
+  const claudeBefore = { model: ev.settings.model, effort: ev.settings.effort }
+  ;[est] = await j('POST', '/raven/settings', { chatgpt: { model: 'gpt-reserve' } })
+  check('chatgpt pick: a model Codex does not list is refused', est === 400 && pickMod.ravenSettings().chatgpt.model === 'gpt-6.3-astra', est)
+  ;[est] = await j('POST', '/raven/settings', { chatgpt: { model: 'claude-opus-5-5' } })
+  check('chatgpt pick: a Claude model is refused', est === 400, est)
+  ;[est] = await j('POST', '/raven/settings', { chatgpt: { model: 'gpt-6-luna', effort: 'max' } })
+  check('chatgpt pick: an effort the model does not take is refused', est === 400 && pickMod.ravenSettings().chatgpt.model === 'gpt-6.3-astra', est)
+  ;[est, ev] = await j('POST', '/raven/settings', { chatgpt: { effort: 'max' } })
+  ;[est, ev] = await j('POST', '/raven/settings', { chatgpt: { model: 'gpt-6-luna' } })
+  check('chatgpt pick: a model that does not take his effort gets its own default', est === 200 && ev.settings.chatgpt.model === 'gpt-6-luna' && ev.settings.chatgpt.effort === 'medium', ev.settings.chatgpt)
+  ;[est, ev] = await j('POST', '/raven/settings', { chatgpt: { model: 'gpt-6.3-astra', effort: 'xhigh' } })
+  check('chatgpt pick: saved, the Claude pick untouched', est === 200 && ev.settings.chatgpt.model === 'gpt-6.3-astra' && ev.settings.chatgpt.effort === 'xhigh'
+    && ev.settings.model === claudeBefore.model && ev.settings.effort === claudeBefore.effort, ev.settings)
+  ;[, ev] = await j('POST', '/raven/settings', { engine: 'claude' })
+  ;[, ev] = await j('POST', '/raven/settings', { engine: 'chatgpt' })
+  check('chatgpt pick: kept over a switch to Claude and back', ev.settings.chatgpt.model === 'gpt-6.3-astra' && ev.settings.chatgpt.effort === 'xhigh'
+    && ev.settings.model === claudeBefore.model && ev.settings.effort === claudeBefore.effort, ev.settings)
   const [, cnt] = await j('GET', '/msg/count')
   check('engine: the badge poll carries it (every Raven surface colors by it)', cnt.engine === 'chatgpt', cnt)
 
@@ -1314,8 +1357,9 @@ check('restart: its message runs once more, as his (router ran, replyTo kept)', 
   const lc = lastCodex()
   const cres = rj(`codex-results-${codexCount()}.json`, [])
   check('engine chatgpt: Codex ran it, Claude did not', codexCount() === c0 + 1 && ravenCount() === r0, { codex: codexCount() - c0, claude: ravenCount() - r0 })
-  check('engine chatgpt: the reply is posted with engine and model', lm?.text === 'CODEX-ANSWER: all quiet.' && lm.meta.engine === 'chatgpt' && lm.meta.model === 'gpt-6.3-astra'
-    && lm.meta.effort === 'low' && lm.meta.rule === 'simple' && !lm.meta.asked && !lm.meta.engineWhy, lm?.meta)
+  check('engine chatgpt: the reply is posted with engine and his ChatGPT pick (no Claude rule)', lm?.text === 'CODEX-ANSWER: all quiet.' && lm.meta.engine === 'chatgpt' && lm.meta.model === 'gpt-6.3-astra'
+    && lm.meta.effort === 'xhigh' && !lm.meta.rule && lm.meta.why === 'your pick' && !lm.meta.asked && !lm.meta.engineWhy, lm?.meta)
+  check('engine chatgpt: Codex was given his model and effort', lc.model === 'gpt-6.3-astra' && lc.effort === 'xhigh', { model: lc.model, effort: lc.effort })
   check('engine chatgpt: a raven tool answered over MCP with the run token', cres.length === 1 && cres[0].status === 200 && !cres[0].isError && /Agents|Tasks/.test(cres[0].text), cres)
   check('engine chatgpt: the same brief and prompt (system, notebook, thread, snapshot)', /Raven/.test(lc.sys) && lc.prompt.includes('## What woke you') && lc.prompt.includes('## Your notebook')
     && lc.prompt.includes('what is going on with my servers tonight') && lc.prompt.includes('## Live snapshot'), lc.prompt?.slice(0, 600))
@@ -1323,6 +1367,34 @@ check('restart: its message runs once more, as his (router ran, replyTo kept)', 
     && JSON.parse(fs.readFileSync(path.join(signinHome, 'auth.json'), 'utf8')).tokens.refresh_token === 'HIS-REAL-REFRESH', { refresh: lc.refresh, shellOff: lc.shellOff })
   check('engine chatgpt: Codex gets none of this process\'s keys', !lc.envKeys.some((k: string) => /KEY|TOKEN|SECRET|PASSWORD|VAPID/i.test(k)), lc.envKeys)
   check('engine chatgpt: the run\'s own CODEX_HOME is gone after', !fs.existsSync(lc.home) && lc.home.startsWith(path.join(stub, 'codex-runs')), lc.home)
+
+  // another ChatGPT model he picks is the one Codex runs, at his effort
+  await j('POST', '/raven/settings', { chatgpt: { model: 'gpt-6-luna', effort: 'low' } })
+  c0 = codexCount(); r0 = ravenCount()
+  codexQueue({ result: 'CODEX-LUNA: fine.' })
+  await j('POST', '/raven/messages', { text: 'how are the lights at home' })
+  await until(() => lastRavenMsg()?.text.startsWith('CODEX-LUNA'))
+  await ravenIdle()
+  lm = lastRavenMsg()
+  check('chatgpt pick: another model runs as picked', codexCount() === c0 + 1 && lastCodex().model === 'gpt-6-luna' && lastCodex().effort === 'low'
+    && lm?.meta.model === 'gpt-6-luna' && lm.meta.effort === 'low' && lm.meta.engine === 'chatgpt', { codex: lastCodex().model, meta: lm?.meta })
+
+  // a model Codex refuses: that run goes to Claude, the picker marks it, and the next run takes the default
+  c0 = codexCount(); r0 = ravenCount()
+  codexQueue({ fail: "The 'gpt-6-luna' model is not supported when using Codex with a ChatGPT account." })
+  queue({ result: 'CLAUDE-REFUSED: here.' })
+  await j('POST', '/raven/messages', { text: 'what should I cook tonight' })
+  await until(() => lastRavenMsg()?.text.startsWith('CLAUDE-REFUSED'))
+  await ravenIdle()
+  lm = lastRavenMsg()
+  ;[, ev] = await j('GET', '/raven/settings')
+  const lunaNow = ev.chatgpt.models.find((m: any) => m.id === 'gpt-6-luna')
+  check('chatgpt pick: a refused model is marked and its run goes to Claude', codexCount() === c0 + 1 && ravenCount() === r0 + 1 && lm?.meta.engine === 'claude'
+    && /not supported/.test(lunaNow?.unavailable ?? '') && ev.settings.chatgpt.model === 'gpt-6.3-astra', { meta: lm?.meta, luna: lunaNow, pick: ev.settings.chatgpt })
+  ;[est] = await j('POST', '/raven/settings', { chatgpt: { model: 'gpt-6-luna' } })
+  check('chatgpt pick: a refused model cannot be picked', est === 400, est)
+  engineMod0.resetEngineCaches()
+  await j('POST', '/raven/settings', { chatgpt: { model: 'gpt-6.3-astra', effort: 'xhigh' } })
 
   // work stays on Claude: his message names a client
   c0 = codexCount(); r0 = ravenCount()

@@ -34,6 +34,8 @@ export type RavenEngine = 'claude' | 'chatgpt'
 
 export type RavenSettings = {
   engine: RavenEngine
+  /** his ChatGPT pick, kept apart from the Claude one so each engine shows what he left on it: a Codex model and an effort (no Automatic: the rules pick Claude models) */
+  chatgpt: { model: string; effort: RavenPickEffort }
   model: RavenTier | 'auto'
   effort: RavenPickEffort | 'auto'
   /** what Automatic uses for each kind of run */

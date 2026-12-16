@@ -72,6 +72,7 @@ store.upsertAgent({ id: 'area1-triage', name: 'Area one triage', role: 'Tickets 
 raven.startRaven([])
 const ready = engine.chatgptReady()
 console.log(`ChatGPT engine: model ${engine.CHATGPT_MODEL}, ready ${JSON.stringify(ready)}`)
+console.log(`ChatGPT models offered: ${engine.chatgptModels().map((m) => `${m.id} [${m.efforts.join(' ')}]`).join(', ')}`)
 
 const idle = async () => {
   const t0 = Date.now()
@@ -83,8 +84,8 @@ const idle = async () => {
 
 type Out = { label: string; run: unknown; reply: string; meta: unknown; tools: string[]; engineLog: string[] }
 const results: Out[] = []
-async function one(label: string, pick: 'claude' | 'chatgpt', go: () => void): Promise<void> {
-  settings.setRavenSettings({ engine: pick, model: 'auto', effort: 'auto' })
+async function one(label: string, pick: 'claude' | 'chatgpt', go: () => void, extra: Record<string, unknown> = {}): Promise<void> {
+  settings.setRavenSettings({ engine: pick, model: 'auto', effort: 'auto', ...extra })
   const before = store.listMessages('raven', { limit: 200 }).at(-1)?.id ?? 0
   const t0 = Date.now()
   const l0 = logs.length
@@ -108,7 +109,9 @@ async function one(label: string, pick: 'claude' | 'chatgpt', go: () => void): P
 const ask = (tag: string) => `Engine probe (a test, nothing to do for me): call your \`now\` tool exactly once and no other tool, then reply in one line that starts with ${tag} and says how many agents the snapshot lists.`
 
 if (!process.env.PROBE_ONLY_CHATGPT) await one('Claude engine, a test message', 'claude', () => raven.brendonToRaven({ text: ask('CLAUDE-PROBE'), source: 'app' }))
-await one('ChatGPT engine, a test message', 'chatgpt', () => raven.brendonToRaven({ text: ask('CHATGPT-PROBE'), source: 'app' }))
+// his ChatGPT pick, not the default: the run must use exactly this model and effort
+const GPT_PICK = { model: process.env.PROBE_GPT_MODEL || 'gpt-6.2-sol', effort: process.env.PROBE_GPT_EFFORT || 'high' }
+await one('ChatGPT engine, a test message', 'chatgpt', () => raven.brendonToRaven({ text: ask('CHATGPT-PROBE'), source: 'app' }), { chatgpt: GPT_PICK })
 if (!process.env.PROBE_ONLY_CHATGPT) await one('ChatGPT picked, a wake from the area one agent (work)', 'chatgpt', () => hooks.wakeRavenWith('agent_reply', {
   messageId: 1, from: 'area1-triage', name: 'Area one triage', hop: 1,
   text: 'Engine probe from the area one agent (a test): Raven, call your `now` tool exactly once, then reply one line starting with WORK-PROBE.',
@@ -119,7 +122,8 @@ settings.setRavenSettings({ engine: 'claude' })
 const ok = (r: Out, eng: string, tag: string) => (r.meta as { engine?: string } | null)?.engine === eng && r.reply.includes(tag) && r.tools.includes('now')
 const verdict = {
   claude: ok(results[0], 'claude', 'CLAUDE-PROBE') && (results[0].run as { cred?: string }).cred !== 'chatgpt',
-  chatgpt: ok(results[1], 'chatgpt', 'CHATGPT-PROBE') && (results[1].run as { cred?: string }).cred === 'chatgpt',
+  chatgpt: ok(results[1], 'chatgpt', 'CHATGPT-PROBE') && (results[1].run as { cred?: string }).cred === 'chatgpt'
+    && (results[1].meta as { model?: string; effort?: string }).model === GPT_PICK.model && (results[1].meta as { effort?: string }).effort === GPT_PICK.effort,
   // a relay may stay silent (its orders say so when nothing needs him): the run and its engine are the proof
   workOnClaude: (results[2].run as { cred?: string }).cred !== 'chatgpt' && results[2].engineLog.some((l) => /work stays on Claude: woken by @area1-triage/.test(l)),
 }

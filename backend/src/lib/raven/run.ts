@@ -24,7 +24,7 @@ import {
   effortFor, effortRefused, errorText, fallbackFor, isEffortError, isUnknownModelError, markBadModel, modelFor, modelLabel, wantedModel,
 } from './models.js'
 import { chooseRoute, needsRouter, ravenSettings, type Route } from './settings.js'
-import { CHATGPT_MODEL, chatgptLabel, chooseEngine, codexErrorLine, runCodex } from './engine.js'
+import { chatgptLabel, chatgptPick, chooseEngine, codexErrorLine, isModelRefusal, markChatgptRefused, runCodex } from './engine.js'
 import { ravenPush } from './push.js'
 import { startNotifyWatcher } from './notify.js'
 import {
@@ -514,8 +514,12 @@ function pickMeta(route: Route, model: string | null): Pick<RavenMeta, 'rule' | 
 }
 
 /** The engine a reply ran on, and why it is Claude when he picked ChatGPT. */
-const engineMeta = (run: RavenRun): Pick<RavenMeta, 'engine' | 'engineWhy'> =>
-  (run.engine ? { engine: run.engine.engine, ...(run.engine.why ? { engineWhy: clip(run.engine.why, 300) } : {}) } : {})
+const engineMeta = (run: RavenRun): Pick<RavenMeta, 'engine' | 'engineWhy' | 'why' | 'rule'> => {
+  if (!run.engine) return {}
+  // a ChatGPT reply ran on his ChatGPT pick: no Claude rule chose it
+  if (run.engine.engine === 'chatgpt') return { engine: 'chatgpt', why: 'your pick', rule: undefined }
+  return { engine: run.engine.engine, ...(run.engine.why ? { engineWhy: clip(run.engine.why, 300) } : {}) }
+}
 
 /** The CLI run itself, with one retry on the fallback model and one on a refused effort. */
 async function runModel(run: RavenRun, route: Route, onUse: (u: { model: string; effort: RavenEffort | null }) => void): Promise<CliRun> {
@@ -534,21 +538,26 @@ async function runModel(run: RavenRun, route: Route, onUse: (u: { model: string;
     const fresh = () => { run.seen = new Set(inPrompt); run.said = [] }
     let { system, prompt, work: vaultWork } = await buildPrompt(run.events, run.fromBrendon, run.mustAnswer)
     // his engine pick (the Raven tab): ChatGPT runs it through Codex, unless it is work; a ChatGPT run that fails goes on below on Claude
-    const pick = await chooseEngine(ravenSettings(), run.events, vaultWork)
+    const settings = ravenSettings()
+    const pick = await chooseEngine(settings, run.events, vaultWork)
     run.engine = pick
     if (pick.why) console.log(`[raven] run ${run.runId.slice(0, 8)} on Claude: ${pick.why}`)
     if (pick.engine === 'chatgpt') {
       fresh()
-      onUse({ model: CHATGPT_MODEL, effort: route.effort })
+      // his ChatGPT model and effort (the Raven tab, with ChatGPT picked), not the Claude pick or its rules
+      const gpt = chatgptPick(settings.chatgpt)
+      onUse({ model: gpt.model, effort: gpt.effort })
       setState({
-        status: 'working', tier: route.tier, model: CHATGPT_MODEL, effort: route.effort,
-        statusNote: `${run.fromBrendon ? 'Thinking' : 'Relaying'} · ChatGPT ${chatgptLabel(CHATGPT_MODEL)} · ${route.effort}`,
+        status: 'working', tier: route.tier, model: gpt.model, effort: gpt.effort,
+        statusNote: `${run.fromBrendon ? 'Thinking' : 'Relaying'} · ChatGPT ${chatgptLabel(gpt.model)} · ${gpt.effort}`,
       })
       try {
-        return await runCodex({ prompt, system, effort: route.effort, mcpUrl: MCP_URL, token, timeoutMs: RUN_TIMEOUT_MS, signal: run.ac.signal })
+        return await runCodex({ prompt, system, model: gpt.model, effort: gpt.effort, mcpUrl: MCP_URL, token, timeoutMs: RUN_TIMEOUT_MS, signal: run.ac.signal })
       } catch (e) {
         if (run.stopped || run.ac.signal.aborted) throw e
         const why = codexErrorLine(e).replace(/[.\s]+$/, '')
+        // a model Codex refuses is shown as such in the picker, and his next runs take the default
+        if (isModelRefusal(`${(e as Error).message}`)) markChatgptRefused(gpt.model, why)
         console.warn(`[raven] run ${run.runId.slice(0, 8)}: the ChatGPT run failed (${why}); running it on Claude`)
         run.engine = { engine: 'claude', why: `ChatGPT failed: ${why}` }
         if (run.acted > 0) {

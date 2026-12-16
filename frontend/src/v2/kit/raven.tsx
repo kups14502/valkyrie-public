@@ -258,10 +258,24 @@ export function RavenPick({ page }: { page: RavenPage | undefined }) {
   if (!s) return null
   const models = page?.models ?? []
   const nameOf = (k: RavenTier) => models.find((m) => m.key === k)?.label ?? k
-  const modelText = s.model === 'auto' ? 'Auto' : nameOf(s.model)
   const engine = s.engine ?? 'claude'
   const gpt = page?.chatgpt
-  const effortText = s.effort === 'auto' ? 'auto' : s.effort
+  // ChatGPT picked: the pills and menus are his ChatGPT pick and Codex's models, with no Automatic (its rules pick
+  // Claude models). Each engine keeps its own pick, so switching shows what he left on it (Brendon, 2026-12-15).
+  const gptModels = gpt?.models ?? []
+  const onGpt = engine === 'chatgpt' && !!s.chatgpt && gptModels.length > 0
+  const gptModel = onGpt ? gptModels.find((m) => m.id === s.chatgpt!.model) : undefined
+  const gptLabel = gptModel?.label ?? s.chatgpt?.model ?? ''
+  const modelText = onGpt ? gptLabel : s.model === 'auto' ? 'Auto' : nameOf(s.model)
+  const effortText = onGpt ? s.chatgpt!.effort : s.effort === 'auto' ? 'auto' : s.effort
+  const modelFixed = onGpt || s.model !== 'auto'
+  const effortFixed = onGpt || s.effort !== 'auto'
+  // a model that does not take his effort gets its own default, at once
+  const pickGpt = (id: string) => {
+    const m = gptModels.find((x) => x.id === id)
+    const effort = m && s.chatgpt && !m.efforts.includes(s.chatgpt.effort) ? m.defaultEffort : undefined
+    pick({ chatgpt: { model: id, ...(effort ? { effort } : {}) } })
+  }
   const pick = (patch: RavenSettingsPatch) => { setMenu(null); save.mutate(patch) }
   const openRules = () => { setMenu(null); setRules(true) }
   const item = (on: boolean, label: string, onPress: () => void, note?: string) => (
@@ -277,22 +291,25 @@ export function RavenPick({ page }: { page: RavenPage | undefined }) {
       <Press
         className="rv-pickb"
         data-on={menu === 'model' || undefined}
-        data-fixed={s.model !== 'auto' || undefined}
+        data-fixed={modelFixed || undefined}
         aria-haspopup="menu"
         aria-expanded={menu === 'model'}
-        aria-label={`Model: ${s.model === 'auto' ? 'Automatic' : modelText}`}
-        title="The model Raven runs on"
+        aria-label={`Model: ${modelFixed ? modelText : 'Automatic'}`}
+        title={onGpt ? 'The ChatGPT model Raven runs on (work still runs on Claude)' : 'The model Raven runs on'}
         onPress={() => setMenu((m) => (m === 'model' ? null : 'model'))}
       >
-        <span>{modelText}</span>
+        {/* on the phone a ChatGPT model drops its "GPT-" (the engine dot says which), so the message box keeps its room */}
+        {onGpt && /^gpt-/i.test(modelText)
+          ? <><span className="rv-pick-long">{modelText}</span><span className="rv-pick-short">{modelText.replace(/^gpt-/i, '')}</span></>
+          : <span>{modelText}</span>}
       </Press>
       <Press
         className="rv-pickb"
         data-on={menu === 'effort' || undefined}
-        data-fixed={s.effort !== 'auto' || undefined}
+        data-fixed={effortFixed || undefined}
         aria-haspopup="menu"
         aria-expanded={menu === 'effort'}
-        aria-label={`Effort: ${s.effort === 'auto' ? 'Automatic' : EFFORT_NAME[s.effort]}`}
+        aria-label={`Effort: ${onGpt ? EFFORT_NAME[s.chatgpt!.effort] : s.effort === 'auto' ? 'Automatic' : EFFORT_NAME[s.effort]}`}
         title="How hard Raven thinks"
         onPress={() => setMenu((m) => (m === 'effort' ? null : 'effort'))}
       >
@@ -314,26 +331,38 @@ export function RavenPick({ page }: { page: RavenPage | undefined }) {
       </Press>
       {menu === 'engine' && (
         <div className="rv-menu" role="menu" aria-label="Engine">
-          {item(engine === 'claude', 'Claude', () => pick({ engine: 'claude' }), 'the model and effort below')}
+          {item(engine === 'claude', 'Claude', () => pick({ engine: 'claude' }), s.model === 'auto' ? 'Automatic' : nameOf(s.model))}
           {item(engine === 'chatgpt', 'ChatGPT', () => pick({ engine: 'chatgpt' }),
-            `${gpt?.label ?? 'Codex'}${gpt?.unavailable ? `: ${gpt.unavailable}, runs Claude` : ''}. Work stays on Claude`)}
+            `${(s.chatgpt && gptModels.find((m) => m.id === s.chatgpt!.model)?.label) ?? gpt?.label ?? 'Codex'}${gpt?.unavailable ? `: ${gpt.unavailable}, runs Claude` : ''}. Work stays on Claude`)}
         </div>
       )}
-      {menu === 'model' && (
+      {menu === 'model' && onGpt && (
+        <div className="rv-menu" role="menu" aria-label="ChatGPT model">
+          {gptModels.map((m) => item(s.chatgpt!.model === m.id, m.label, () => { if (!m.unavailable) pickGpt(m.id) },
+            m.unavailable ? `${m.unavailable}, runs ${gpt?.label ?? 'the default'}` : m.id === gpt?.model ? 'default' : undefined))}
+        </div>
+      )}
+      {menu === 'effort' && onGpt && (
+        <div className="rv-menu" role="menu" aria-label="ChatGPT effort">
+          {(gptModel?.efforts ?? PICK_EFFORTS).map((e) => item(s.chatgpt!.effort === e, EFFORT_NAME[e], () => pick({ chatgpt: { effort: e } }),
+            e === gptModel?.defaultEffort ? `${gptLabel}'s default` : undefined))}
+        </div>
+      )}
+      {menu === 'model' && !onGpt && (
         <div className="rv-menu" role="menu" aria-label="Model">
           {item(s.model === 'auto', 'Automatic', () => pick({ model: 'auto' }), 'per message')}
           {models.map((m) => item(s.model === m.key, m.label, () => pick({ model: m.key }), m.unavailable ? `${m.unavailable}${m.fallback ? `, runs ${m.fallback}` : ''}` : undefined))}
           <Press role="menuitem" className="rv-menu-item rv-menu-more" onPress={openRules}>Automatic rules</Press>
         </div>
       )}
-      {menu === 'effort' && (
+      {menu === 'effort' && !onGpt && (
         <div className="rv-menu" role="menu" aria-label="Effort">
           {item(s.effort === 'auto', 'Automatic', () => pick({ effort: 'auto' }), 'per message')}
           {PICK_EFFORTS.map((e) => item(s.effort === e, EFFORT_NAME[e], () => pick({ effort: e })))}
           <Press role="menuitem" className="rv-menu-item rv-menu-more" onPress={openRules}>Automatic rules</Press>
         </div>
       )}
-      {rules && <RavenRules settings={s} models={models} onClose={() => setRules(false)} />}
+      {rules && !onGpt && <RavenRules settings={s} models={models} onClose={() => setRules(false)} />}
     </div>
   )
 }

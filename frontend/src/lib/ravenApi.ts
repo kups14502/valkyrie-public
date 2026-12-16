@@ -17,12 +17,16 @@ export type RavenRule = { model: RavenTier; effort: RavenPickEffort }
 /** His model and effort pick (backend lib/raven/settings.ts), the same on every device. */
 /** What Raven's runs run on (backend lib/raven/engine.ts): Claude, or ChatGPT through Codex; work always runs on Claude. */
 export type RavenEngine = 'claude' | 'chatgpt'
-export type RavenSettings = { engine?: RavenEngine; model: RavenTier | 'auto'; effort: RavenPickEffort | 'auto'; rules: Record<RavenRuleKey, RavenRule> }
+/** His ChatGPT pick, kept apart from the Claude one (absent from a backend before 0.3.278). */
+export type RavenChatgptPick = { model: string; effort: RavenPickEffort }
+/** One ChatGPT model the picker offers: Codex's own list for his sign-in, with the efforts it takes. */
+export type RavenChatgptModel = { id: string; label: string; efforts: RavenPickEffort[]; defaultEffort: RavenPickEffort; unavailable?: string }
+export type RavenSettings = { engine?: RavenEngine; chatgpt?: RavenChatgptPick; model: RavenTier | 'auto'; effort: RavenPickEffort | 'auto'; rules: Record<RavenRuleKey, RavenRule> }
 /** One model in the picker; `unavailable` says why odin's accounts refused it lately ("needs usage credits"), `fallback` what runs instead. */
 export type RavenModelInfo = { key: RavenTier; id: string; label: string; unavailable?: string; fallback?: string }
 /** A change to the pick: either part, any rule's model or effort, or reset (the rules' defaults). */
 export type RavenSettingsPatch = {
-  engine?: RavenEngine; model?: RavenSettings['model']; effort?: RavenSettings['effort']; rules?: Partial<Record<RavenRuleKey, Partial<RavenRule>>>; reset?: boolean
+  engine?: RavenEngine; chatgpt?: Partial<RavenChatgptPick>; model?: RavenSettings['model']; effort?: RavenSettings['effort']; rules?: Partial<Record<RavenRuleKey, Partial<RavenRule>>>; reset?: boolean
 }
 export type RavenStatus = 'idle' | 'routing' | 'working' | 'error'
 
@@ -190,7 +194,7 @@ export type RavenState = {
   settings?: RavenSettings
   models?: RavenModelInfo[]
   /** the ChatGPT engine's model, and why it cannot run now (absent from a backend before the engine switch) */
-  chatgpt?: { model: string; label: string; unavailable?: string }
+  chatgpt?: { model: string; label: string; unavailable?: string; models?: RavenChatgptModel[] }
 }
 
 export type RavenPage = RavenState & { messages: RavenMsg[] }
@@ -237,7 +241,8 @@ export const DEFAULT_RAVEN_RULES: RavenSettings['rules'] = {
 export function patchSettings(s: RavenSettings, p: RavenSettingsPatch): RavenSettings {
   const rules = { ...(p.reset ? DEFAULT_RAVEN_RULES : s.rules) }
   for (const [k, v] of Object.entries(p.rules ?? {}) as [RavenRuleKey, Partial<RavenRule>][]) rules[k] = { ...rules[k], ...v }
-  return { engine: p.engine ?? s.engine, model: p.model ?? s.model, effort: p.effort ?? s.effort, rules }
+  const chatgpt = p.chatgpt && s.chatgpt ? { ...s.chatgpt, ...p.chatgpt } : s.chatgpt
+  return { engine: p.engine ?? s.engine, ...(chatgpt ? { chatgpt } : {}), model: p.model ?? s.model, effort: p.effort ?? s.effort, rules }
 }
 
 /** Resolves when anything in Messages changed after `since` (or after about 25 s). */
