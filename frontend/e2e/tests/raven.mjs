@@ -193,7 +193,7 @@ export function ravenBackend(page, { filler = 0, replyMs = 400, down = false, un
     // Needs you: empty unless a test sets it (never the live list); its checks and put-backs
     needs: { items: [], done: [], count: 0 }, needsDone: [], needsReopen: [],
     settings: {
-      model: 'auto', effort: 'auto',
+      engine: 'claude', model: 'auto', effort: 'auto',
       rules: { simple: { model: 'sonnet', effort: 'low' }, complex: { model: 'opus', effort: 'high' }, voice: { model: 'sonnet', effort: 'low' }, background: { model: 'sonnet', effort: 'low' } },
     },
     models: [
@@ -203,6 +203,8 @@ export function ravenBackend(page, { filler = 0, replyMs = 400, down = false, un
       { key: 'fable-5-2', id: 'claude-fable-5-2', label: 'Fable 5.2', unavailable: 'needs usage credits', fallback: 'Opus 5.5' },
       { key: 'fable', id: 'claude-fable-5-1', label: 'Fable 5.1', unavailable: 'needs usage credits', fallback: 'Opus 5.5' },
     ],
+    // the ChatGPT engine (backend lib/raven/engine.ts): its model in the picker
+    chatgpt: { model: 'gpt-6.3-astra', label: 'GPT-6.3-Astra' },
   }
   const bump = () => { st.seq++ }
   const unreadNow = () => (st.lastRead === undefined ? st.unread : st.messages.filter((m) => m.id > st.lastRead && m.author !== 'brendon').length)
@@ -218,7 +220,7 @@ export function ravenBackend(page, { filler = 0, replyMs = 400, down = false, un
     seq: st.seq, status: st.status, statusNote: st.statusNote, tier: st.tier, model: st.model, effort: st.effort, unread: unreadNow(),
     ...(st.lastRead === undefined ? {} : { lastRead: st.lastRead }),
     mains: st.mains, watching: st.watching, agents: st.agents.map((a) => ({ ...a, waiting: a.waiting ?? waitingOf(a.id) })), paused: st.paused, messages: st.messages.slice(-60),
-    settings: st.settings, models: st.models,
+    settings: st.settings, models: st.models, chatgpt: st.chatgpt,
     // each feed's newest line, a cleared one left out (backend lib/raven/notices.ts); unset = an older backend
     ...(st.feeds ? { feeds: st.feeds } : {}),
   })
@@ -235,7 +237,7 @@ export function ravenBackend(page, { filler = 0, replyMs = 400, down = false, un
     while (st.seq <= since && Date.now() - t0 < 6000) await sleep(80)
     return ok({ seq: st.seq })
   })
-  page.mock('/api/msg/count', () => ok({ unread: unreadNow(), notify: 0, pending: 0, needs: st.needs.count }))
+  page.mock('/api/msg/count', () => ok({ unread: unreadNow(), notify: 0, pending: 0, needs: st.needs.count, engine: st.settings.engine }))
   page.mock('/api/raven/needs', () => ok(st.needs))
   page.mock('/api/plex/img-token', () => ok({ token: 'e2e-img', expiresAt: Date.now() + 12 * 3600_000 }))
   page.mock(/^\/api\/raven\/files\/[^/]+$/, ({ path, query }) => {
@@ -321,12 +323,13 @@ export function ravenBackend(page, { filler = 0, replyMs = 400, down = false, un
     if (w.method === 'POST' && w.path === '/api/raven/settings') {
       st.picks.push(j)
       const next = { ...st.settings, rules: { ...st.settings.rules } }
+      if (j.engine) next.engine = j.engine
       if (j.model) next.model = j.model
       if (j.effort) next.effort = j.effort
       for (const [k, v] of Object.entries(j.rules ?? {})) next.rules[k] = { ...next.rules[k], ...v }
       st.settings = next
       bump()
-      return ok({ settings: st.settings, models: st.models })
+      return ok({ settings: st.settings, models: st.models, chatgpt: st.chatgpt })
     }
     if (w.method === 'POST' && w.path === '/api/raven/stop') {
       st.stops++
@@ -1170,7 +1173,7 @@ export function ravenTests() {
           meta: { tier: 'fable', model: 'claude-opus-5-5', asked: 'claude-fable-5-1', effort: 'medium', rule: 'complex', why: 'a write-up' }, proposal: null })
         await page.goto(ROUTE)
         await threadUp(page)
-        await until(page, () => document.querySelectorAll('.rv .rv-compose .rv-pickb').length === 2, 'the two pick buttons did not show in the composer')
+        await until(page, () => document.querySelectorAll('.rv .rv-compose .rv-pickb').length === 3, 'the three pick buttons did not show in the composer')
         const snap = () => page.eval(() => {
           const qa = (sel) => [...document.querySelectorAll(sel)]
           const ta = document.querySelector('.rv .rv-compose textarea')?.getBoundingClientRect()
@@ -1189,7 +1192,7 @@ export function ravenTests() {
           }
         })
         let s = await snap()
-        t.check(JSON.stringify(s.buttons) === JSON.stringify(['Auto', 'auto']), `the pick buttons read ${JSON.stringify(s.buttons)}`)
+        t.check(JSON.stringify(s.buttons) === JSON.stringify(['Auto', 'auto', 'Claude']), `the pick buttons read ${JSON.stringify(s.buttons)}`)
         t.check(s.inRow && s.ta >= 150, `the pick does not sit between the text and Send, or squeezes the text (${s.ta} px): ${JSON.stringify(s)}`)
         t.check(/^Opus 5\.5 \(Fable 5\.1 unavailable\) · medium · complex$/.test(s.meta), `the reply's line reads ${JSON.stringify(s.meta)}`)
         t.check(JSON.stringify(s.split) === JSON.stringify(['Summed up.|1px']), `two replies in a row are not split by a hairline: ${JSON.stringify(s.split)}`)
@@ -2954,6 +2957,64 @@ export function ravenTests() {
         const end = await page.eval(() => location.pathname)
         t.check(end === ROUTE, `the thread ended at ${end}`)
         await fits(t, page, `${ROUTE} shop photos @${device}`)
+      },
+    })
+  }
+
+  // ENGINE: the engine pick in the composer (Claude, the default, or ChatGPT; work stays on Claude) and Raven's color
+  // with it: orange (the app's Orange preset) on Claude, purple (its Violet preset) on ChatGPT, over the Raven tab only
+  // while the app keeps its own accent; the pick saved for every device, the badge poll carrying it, back to Claude;
+  // a screenshot of each color (phone, ipad, desktop)
+  for (const device of ['phone', 'ipad', 'desktop']) {
+    tests.push({
+      name: `raven:engine:${device}`,
+      group: 'raven',
+      device,
+      timeout: 240_000,
+      async run(t) {
+        const page = await t.page({ storage: { 'valkyrie-accent': '#3d9eff' } })
+        const st = ravenBackend(page)
+        await page.goto(ROUTE)
+        await threadUp(page)
+        const snap = () => page.eval(() => {
+          const rv = document.querySelector('.rv')
+          const fg = (el) => (el ? getComputedStyle(el).getPropertyValue('--fg').trim().toLowerCase() : '')
+          const btn = [...document.querySelectorAll('.rv .rv-pickb')].find((b) => b.dataset.engine)
+          const head = document.querySelector('.rv .rv-msg[data-kind="raven"] .rv-msg-head b')
+          return {
+            rv: fg(rv), root: fg(document.documentElement), tone: rv?.dataset.rvTone ?? '', button: btn?.textContent.trim() ?? '',
+            label: btn?.getAttribute('aria-label') ?? '', name: head ? getComputedStyle(head).color : '',
+            menu: [...document.querySelectorAll('.rv .rv-menu[aria-label="Engine"] [role="menuitemradio"]')].map((i) => `${i.querySelector('.rv-menu-label')?.textContent}${i.getAttribute('aria-checked') === 'true' ? '*' : ''}`),
+            note: document.querySelectorAll('.rv .rv-menu[aria-label="Engine"] .rv-menu-note')[1]?.textContent ?? '',
+          }
+        })
+        const is = (v, hex, rgb) => v === hex || v.replace(/\s+/g, '') === rgb
+        await until(page, () => document.querySelector('.rv')?.dataset.rvTone === 'claude', 'the Raven tab did not take the Claude color')
+        await sleep(700)
+        let s = await snap()
+        t.check(is(s.rv, '#ff6b1a', 'rgb(255,107,26)') && s.button === 'Claude' && s.label === 'Engine: Claude', `on Claude the tab reads ${JSON.stringify(s)}`)
+        t.check(s.name.replace(/\s+/g, '') === 'rgb(255,107,26)', `Raven's name is not orange on Claude: ${s.name}`)
+        t.check(is(s.root, '#3d9eff', 'rgb(61,158,255)'), `the app's own accent changed: ${s.root}`)
+        if (t.env?.shots) await page.screenshot(`${t.env.shots}/raven_engine_claude_${device}.png`)
+        await page.tap({ sel: '.rv .rv-pickb', index: 2 }, { wait: 40_000 })
+        await until(page, () => document.querySelectorAll('.rv .rv-menu[aria-label="Engine"] [role="menuitemradio"]').length === 2, 'the engine menu did not open')
+        s = await snap()
+        t.check(JSON.stringify(s.menu) === JSON.stringify(['Claude*', 'ChatGPT']) && /GPT-6\.3-Astra\. Work stays on Claude/.test(s.note), `the engine menu reads ${JSON.stringify([s.menu, s.note])}`)
+        await page.tap({ sel: '.rv .rv-menu[aria-label="Engine"] [role="menuitemradio"]', index: 1 }, { wait: 40_000 })
+        await waitFor(() => st.picks.some((p) => p.engine === 'chatgpt'), 20_000, 'POST /api/raven/settings with the engine')
+        await until(page, () => document.querySelector('.rv')?.dataset.rvTone === 'chatgpt' && !document.querySelector('.rv .rv-menu'), 'the Raven tab did not turn purple on ChatGPT')
+        await sleep(700)
+        s = await snap()
+        t.check(is(s.rv, '#bd00ff', 'rgb(189,0,255)') && s.button === 'ChatGPT' && s.name.replace(/\s+/g, '') === 'rgb(189,0,255)', `on ChatGPT the tab reads ${JSON.stringify(s)}`)
+        t.check(is(s.root, '#3d9eff', 'rgb(61,158,255)'), `the app's own accent changed on ChatGPT: ${s.root}`)
+        t.check(JSON.stringify(st.picks.at(-1)) === JSON.stringify({ engine: 'chatgpt' }), `the save sent ${JSON.stringify(st.picks.at(-1))}`)
+        if (t.env?.shots) await page.screenshot(`${t.env.shots}/raven_engine_chatgpt_${device}.png`)
+        // back to Claude: orange again
+        await page.tap({ sel: '.rv .rv-pickb', index: 2 }, { wait: 40_000 })
+        await until(page, () => document.querySelectorAll('.rv .rv-menu[aria-label="Engine"] [role="menuitemradio"]').length === 2, 'the engine menu did not open again')
+        await page.tap({ sel: '.rv .rv-menu[aria-label="Engine"] [role="menuitemradio"]', index: 0 }, { wait: 40_000 })
+        await until(page, () => document.querySelector('.rv')?.dataset.rvTone === 'claude', 'the Raven tab did not go back to orange')
+        t.check(st.settings.engine === 'claude', `the fake's engine is ${st.settings.engine}`)
       },
     })
   }

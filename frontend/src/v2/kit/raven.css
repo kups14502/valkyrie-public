@@ -442,8 +442,34 @@ html[data-motion='reduced'] .rv-mic[data-on], html[data-motion='reduced'] .rv-re
 @media (pointer: coarse) { .rv-mic::after { content: ''; position: absolute; inset: -5px -2px; } }
 /* a narrow box (the phone): the pick drops its gauge and padding so the text keeps its room */
 @container (max-width: 440px) {
-  .rv-pickb { padding: 0 5px; }
+  .rv-pickb { padding: 0 4px; }
+  /* no room for a third word: the engine is a dot in its color (the whole tab says which, kit/ravenTone.ts) */
+  .rv-pickb[data-engine] { padding: 0 2px; }
+  .rv-pickb[data-engine] span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .rv-pickb[data-engine]::before {
+    content: ''; width: 9px; height: 9px; border-radius: 50%; background: var(--fg);
+    box-shadow: 0 0 6px color-mix(in srgb, var(--fg) calc(var(--glow-k) * 80%), transparent);
+  }
   .rv-pickb .vl-icon { display: none; }
   .rv-mic { width: 30px; }
 }
 .rv-ptt-row .st-row-value[data-listening] { color: var(--fg); }
+
+/* Raven's engine color (kit/ravenTone.ts): a Raven surface carries its engine's accent variables in its style, and the
+   variables v2.css derives from the accent are declared again here so its lines, glow and panel edges follow them
+   (a custom property is resolved where it is declared, so the root's copies would keep the app's accent). */
+[data-rv-tone] {
+  --line: color-mix(in srgb, var(--fg) var(--line-a), transparent);
+  --line-strong: color-mix(in srgb, var(--fg) 50%, transparent);
+  --glow: 0 0 14px color-mix(in srgb, var(--fg) calc(var(--glow-k) * 42%), transparent), 0 0 3px color-mix(in srgb, var(--fg) calc(var(--glow-k) * 60%), transparent);
+  --text-glow: 0 0 9px color-mix(in srgb, var(--fg) calc(var(--glow-k) * 70%), transparent);
+  --hot-glow: 0 0 10px color-mix(in srgb, var(--hot) calc(var(--glow-k) * 80%), transparent);
+  --num-glow: 0 0 8px color-mix(in srgb, var(--fg) calc(var(--glow-k) * 50%), transparent), 0 0 1px #000;
+  --panel-line: color-mix(in srgb, var(--fg) var(--panel-a), transparent);
+  --panel-fill:
+    linear-gradient(180deg, color-mix(in srgb, var(--fg) var(--fill-a), transparent), color-mix(in srgb, var(--fg) var(--fill-b), transparent) 70%),
+    rgba(0, 0, 0, .8);
+  --plate-edge: color-mix(in srgb, var(--fg), #fff var(--edge-w));
+}
+/* the engine pick in the composer: its name in the engine's color */
+.rv-pickb[data-engine] span { color: var(--fg); }

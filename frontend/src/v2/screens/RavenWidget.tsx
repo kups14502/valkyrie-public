@@ -11,6 +11,7 @@ import { RAVEN_KEY, addToThread, refreshRavenUnread, useRaven, useRavenDraft, us
 import { Icon } from '../kit/icons'
 import { Press, toast } from '../kit/ui'
 import { Thread } from './Messages'
+import { useRavenTone } from '../kit/ravenTone'
 import './ravenwidget.css'
 
 // The desktop app's Raven widget (/m/w/raven, in the desktop-level window
@@ -159,6 +160,7 @@ export default function RavenWidget() {
 
 /** The round Raven button: a click opens the chat, a drag moves the widget. */
 function WidgetButton({ onOpen }: { onOpen: () => void }) {
+  const tone = useRavenTone()
   const unread = useRavenUnread().data?.unread ?? 0
   const down = useRef<{ x: number; y: number; dragged: boolean } | null>(null)
   const label = unread ? `Message Raven (${unread} unread)` : 'Message Raven'
@@ -182,7 +184,7 @@ function WidgetButton({ onOpen }: { onOpen: () => void }) {
   }
 
   return (
-    <div className="rw-btn-wrap">
+    <div className="rw-btn-wrap" {...tone}>
       <button
         type="button"
         className="rv-fab rw-btn"
@@ -202,6 +204,7 @@ function WidgetButton({ onOpen }: { onOpen: () => void }) {
 
 /** The compact chat: Raven's header (drag to move), the thread, the box. */
 function WidgetChat({ onClose }: { onClose: () => void }) {
+  const tone = useRavenTone()
   const qc = useQueryClient()
   const q = useRaven(true)
   const page = q.data
@@ -279,6 +282,7 @@ function WidgetChat({ onClose }: { onClose: () => void }) {
   return (
     <section
       className="rw-panel"
+      {...tone}
       aria-label="Raven"
       onDragOver={(e) => { if (Array.from(e.dataTransfer.types).includes('Files')) e.preventDefault() }}
       onDrop={(e) => {

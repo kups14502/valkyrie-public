@@ -22,6 +22,7 @@ import {
 } from '../../lib/ravenApi'
 import { NeedsList } from './RavenNeeds'
 import { RavenUsage } from './RavenUsage'
+import { useRavenTone } from '../kit/ravenTone'
 import './messages.css'
 
 // The Raven tab (/m/raven; the file keeps its old name, Messages): one
@@ -138,6 +139,8 @@ export default function Messages({ active }: ScreenProps) {
   const qc = useQueryClient()
   const navigate = useNavigate()
   const q = useRaven(active)
+  // Raven's color follows its engine: orange on Claude, purple on ChatGPT (kit/ravenTone.ts)
+  const tone = useRavenTone()
   const page = q.data
   // Connected: the drawer on a narrow screen, the column on a wide one
   const [showConn, setShowConn] = useState(false)
@@ -638,6 +641,7 @@ export default function Messages({ active }: ScreenProps) {
   return (
     <div
       className="rv"
+      {...tone}
       ref={rootRef}
       data-wide={wide || undefined}
       onDragEnter={(e) => {

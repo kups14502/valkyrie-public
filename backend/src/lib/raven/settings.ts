@@ -1,6 +1,7 @@
 import { AgentError, bump, getKv, setKv } from '../agentsStore.js'
+import { CHATGPT_MODEL, chatgptLabel, chatgptReady } from './engine.js'
 import { isModelKey, modelKeys, ravenModels, routeMessage, type RavenModelInfo } from './models.js'
-import type { RavenEffort, RavenPickEffort, RavenRule, RavenRuleKey, RavenSettings, RavenTier } from './types.js'
+import type { RavenEffort, RavenEngine, RavenPickEffort, RavenRule, RavenRuleKey, RavenSettings, RavenTier } from './types.js'
 
 // Brendon's model and effort pick for Raven, set in the Raven tab on any
 // device. It lives in agents.sqlite (kv `raven:settings`), so the phone, the
@@ -14,7 +15,11 @@ const KEY = 'raven:settings'
 export const PICK_EFFORTS: RavenPickEffort[] = ['low', 'medium', 'high', 'xhigh', 'max']
 export const RULE_KEYS: RavenRuleKey[] = ['simple', 'complex', 'voice', 'background']
 
+export const ENGINES: RavenEngine[] = ['claude', 'chatgpt']
+
 export const DEFAULT_RAVEN_SETTINGS: RavenSettings = {
+  // Claude stays the default; ChatGPT is his pick in the Raven tab (2026-12-15), and work runs on Claude either way
+  engine: 'claude',
   model: 'auto',
   effort: 'auto',
   rules: {
@@ -28,16 +33,18 @@ export const DEFAULT_RAVEN_SETTINGS: RavenSettings = {
 }
 
 const isTier = (v: unknown): v is RavenTier => isModelKey(v)
+const isEngine = (v: unknown): v is RavenEngine => ENGINES.includes(v as RavenEngine)
 const isPickEffort = (v: unknown): v is RavenPickEffort => PICK_EFFORTS.includes(v as RavenPickEffort)
 const clone = (s: RavenSettings): RavenSettings => ({ ...s, rules: Object.fromEntries(RULE_KEYS.map((k) => [k, { ...s.rules[k] }])) as RavenSettings['rules'] })
 
 /** The pick now: what was saved, every bad or missing part replaced by the default. */
 export function ravenSettings(): RavenSettings {
   const out = clone(DEFAULT_RAVEN_SETTINGS)
-  let saved: Partial<{ model: unknown; effort: unknown; rules: Record<string, Partial<Record<keyof RavenRule, unknown>>> }> = {}
+  let saved: Partial<{ engine: unknown; model: unknown; effort: unknown; rules: Record<string, Partial<Record<keyof RavenRule, unknown>>> }> = {}
   try {
     saved = JSON.parse(getKv(KEY) ?? '{}') ?? {}
   } catch { /* the defaults */ }
+  if (isEngine(saved.engine)) out.engine = saved.engine
   if (saved.model === 'auto' || isTier(saved.model)) out.model = saved.model
   if (saved.effort === 'auto' || isPickEffort(saved.effort)) out.effort = saved.effort
   for (const k of RULE_KEYS) {
@@ -49,13 +56,17 @@ export function ravenSettings(): RavenSettings {
 }
 
 /**
- * Change part of the pick: `model`, `effort`, any rule's model or effort, or `reset: true` for the rules' defaults
+ * Change part of the pick: `engine` (claude or chatgpt), `model`, `effort`, any rule's model or effort, or `reset: true` for the rules' defaults
  * (the pick itself stays). A value it does not know is refused with a 400 and nothing changes.
  */
 export function setRavenSettings(input: unknown): RavenSettings {
   const b = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>
   const next = ravenSettings()
   if (b.reset === true) next.rules = clone(DEFAULT_RAVEN_SETTINGS).rules
+  if (b.engine !== undefined) {
+    if (!isEngine(b.engine)) throw new AgentError(400, `engine must be one of ${ENGINES.join(', ')}`)
+    next.engine = b.engine
+  }
   if (b.model !== undefined) {
     if (b.model !== 'auto' && !isTier(b.model)) throw new AgentError(400, `model must be auto or one of ${modelKeys().join(', ')}`)
     next.model = b.model
@@ -81,8 +92,16 @@ export function setRavenSettings(input: unknown): RavenSettings {
   return next
 }
 
-/** What the app's picker shows: the pick and the models, each with why it is refused right now. */
-export const ravenPickView = (): { settings: RavenSettings; models: RavenModelInfo[] } => ({ settings: ravenSettings(), models: ravenModels() })
+export type ChatgptInfo = { model: string; label: string; unavailable?: string }
+
+/** What the app's picker shows: the pick, the models (each with why it is refused right now), and the ChatGPT engine's model. */
+export function ravenPickView(): { settings: RavenSettings; models: RavenModelInfo[]; chatgpt: ChatgptInfo } {
+  const ready = chatgptReady()
+  return {
+    settings: ravenSettings(), models: ravenModels(),
+    chatgpt: { model: CHATGPT_MODEL, label: chatgptLabel(CHATGPT_MODEL), ...(ready.ok ? {} : { unavailable: ready.why }) },
+  }
+}
 
 /** The model, effort and reason one run gets. `rule` is the automatic rule that chose any of it. */
 export type Route = { tier: RavenTier; effort: RavenEffort; why: string; routed: boolean; rule?: RavenRuleKey }

@@ -115,6 +115,8 @@ export type VaultContext = {
   /** where the rules came from this run */
   source: 'thor' | 'kept' | 'none'
   why?: string
+  /** the clients and projects thor matched that sit in a work area ("Acme (area1)"): such a run stays on Claude */
+  work: string[]
 }
 
 /** What a run loads from the vault for the text that woke it. Never throws, never waits past CTX_TIMEOUT_MS. */
@@ -132,7 +134,8 @@ export async function vaultContext(text: string): Promise<VaultContext> {
     rules ? formatRules(rules, cut, as) : "## Your rules\n\nBrendon's rules note in the vault could not be read (thor did not answer and no copy is kept).",
   ].filter(Boolean).join('\n\n')
   const prompt = live ? formatNamed(live.matches, live.runbooks) : (text.trim() ? `## From his vault\n(thor did not answer: ${why || 'no reason given'}. No client or project notes this run; vault_search reads odin's nightly copy.)` : '')
-  return { system, prompt, source, ...(why ? { why } : {}) }
+  const work = (live?.matches ?? []).filter((m) => m.workArea).map((m) => `${m.name} (${m.workArea})`)
+  return { system, prompt, source, work, ...(why ? { why } : {}) }
 }
 
 /** His writing rules as a system prompt section ('' when there are none). */

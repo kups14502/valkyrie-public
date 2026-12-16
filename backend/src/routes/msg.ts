@@ -14,6 +14,7 @@ import { franchiseConf } from '../lib/workConfig.js'
 import { FOR_YOU_CHANNEL, RAVEN_CHANNEL } from '../lib/raven/types.js'
 import { brendonToRaven } from '../lib/raven/run.js'
 import { needsCount } from '../lib/raven/needs.js'
+import { ravenSettings } from '../lib/raven/settings.js'
 
 // Valkyrie Messages: Brendon and his agents (lib/agents.ts). The UI reads and
 // posts here; thor's Work-Bridge.ps1 feeds mail and Teams in and runs the mail
@@ -96,6 +97,8 @@ router.get('/msg/count', h((req, res) => {
     needs: visible.has(RAVEN_CHANNEL) && !viaCloudflare(req) ? needsCount() : 0,
     // Raven: For you (lib/raven/notify.ts), its unread items: the strip's bell
     forYou: visible.has(FOR_YOU_CHANNEL) ? counts.get(FOR_YOU_CHANNEL)?.unread ?? 0 : 0,
+    // Raven's engine (claude or chatgpt): every Raven surface takes its color from it (orange, purple)
+    engine: ravenSettings().engine,
   })
 }))
 

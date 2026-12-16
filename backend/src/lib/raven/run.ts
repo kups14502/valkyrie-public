@@ -24,6 +24,7 @@ import {
   effortFor, effortRefused, errorText, fallbackFor, isEffortError, isUnknownModelError, markBadModel, modelFor, modelLabel, wantedModel,
 } from './models.js'
 import { chooseRoute, needsRouter, ravenSettings, type Route } from './settings.js'
+import { CHATGPT_MODEL, chatgptLabel, chooseEngine, codexErrorLine, runCodex } from './engine.js'
 import { ravenPush } from './push.js'
 import { startNotifyWatcher } from './notify.js'
 import {
@@ -32,7 +33,7 @@ import {
 import { needsSnapshot, ravenSnapshot, startRavenTools } from './tools/index.js'
 import { noteRavenTurn, startVaultMemory, vaultContext, wakingText } from './vaultMemory.js'
 import {
-  RAVEN_CHANNEL, RAVEN_ID, RAVEN_NAME, type RavenEffort, type RavenMeta, type RavenNotice, type RavenSessionCopy, type RavenTier, type RavenToolCtx, type RavenToolGroup,
+  RAVEN_CHANNEL, RAVEN_ID, RAVEN_NAME, type RavenEffort, type RavenEngine, type RavenMeta, type RavenNotice, type RavenSessionCopy, type RavenTier, type RavenToolCtx, type RavenToolGroup,
 } from './types.js'
 
 // Raven's run loop: Brendon's one assistant, a single thread (#raven) in
@@ -252,6 +253,8 @@ type RavenRun = {
   seen: Set<number>
   /** that process's answers its Stop hook held back for a new message, each with the messages handed over then */
   said: { text: string; ids: number[] }[]
+  /** the engine the last try ran on, and why it is Claude when he picked ChatGPT (work, or ChatGPT failed) */
+  engine?: { engine: RavenEngine; why?: string }
 }
 const RUN_TOKENS = new Map<string, RavenRun>()
 /** The run a raven-mcp request belongs to, by its token. */
@@ -465,7 +468,7 @@ async function runOnce(): Promise<boolean> {
     if (fromBrendon && isSilent(reply)) reply = 'I have no answer for that. Ask me again in other words.'
     const { ids, replyTo } = answered()
     if (reply && !NO_REPLY_RE.test(reply)) {
-      const meta: RavenMeta = { tier: route.tier, model: used.model ?? undefined, effort: used.effort ?? undefined, why: route.why, ...pickMeta(route, used.model) }
+      const meta: RavenMeta = { tier: route.tier, model: used.model ?? undefined, effort: used.effort ?? undefined, why: route.why, ...pickMeta(route, used.model), ...engineMeta(run) }
       if (replyTo) meta.replyTo = replyTo
       const msg = ravenMessage(reply, { meta: withCopies(meta), push: true, force: fromBrendon })
       // a message the Stop hook handed over waits (Siri) for the part written after it
@@ -483,7 +486,7 @@ async function runOnce(): Promise<boolean> {
       settle(ids, { reply: 'Stopped.', done: true })
     } else {
       const line = `That failed: ${errorLine(e).replace(/[.\s]+$/, '')}.`
-      const meta: RavenMeta = { error: clip(raw, 500), tier: route.tier, model: used.model ?? undefined, effort: used.effort ?? undefined, ...pickMeta(route, used.model) }
+      const meta: RavenMeta = { error: clip(raw, 500), tier: route.tier, model: used.model ?? undefined, effort: used.effort ?? undefined, ...pickMeta(route, used.model), ...engineMeta(run) }
       if (replyTo) meta.replyTo = replyTo
       // a failed read of what a session wrote leaves it under the line, so nothing it said is lost
       ravenMessage(line, { meta: withCopies(meta), push: fromBrendon, force: true })
@@ -506,9 +509,13 @@ function pickMeta(route: Route, model: string | null): Pick<RavenMeta, 'rule' | 
   const out: Pick<RavenMeta, 'rule' | 'asked'> = {}
   if (route.rule) out.rule = route.rule
   const wanted = wantedModel(route.tier)
-  if (model && model !== wanted) out.asked = wanted
+  if (model && !model.startsWith('gpt-') && model !== wanted) out.asked = wanted
   return out
 }
+
+/** The engine a reply ran on, and why it is Claude when he picked ChatGPT. */
+const engineMeta = (run: RavenRun): Pick<RavenMeta, 'engine' | 'engineWhy'> =>
+  (run.engine ? { engine: run.engine.engine, ...(run.engine.why ? { engineWhy: clip(run.engine.why, 300) } : {}) } : {})
 
 /** The CLI run itself, with one retry on the fallback model and one on a refused effort. */
 async function runModel(run: RavenRun, route: Route, onUse: (u: { model: string; effort: RavenEffort | null }) => void): Promise<CliRun> {
@@ -525,7 +532,33 @@ async function runModel(run: RavenRun, route: Route, onUse: (u: { model: string;
     const inPrompt = run.events.map((e) => e.id)
     // each CLI process starts from this prompt alone: one that replaces a failed one is shown his later messages again
     const fresh = () => { run.seen = new Set(inPrompt); run.said = [] }
-    const { system, prompt } = await buildPrompt(run.events, run.fromBrendon, run.mustAnswer)
+    let { system, prompt, work: vaultWork } = await buildPrompt(run.events, run.fromBrendon, run.mustAnswer)
+    // his engine pick (the Raven tab): ChatGPT runs it through Codex, unless it is work; a ChatGPT run that fails goes on below on Claude
+    const pick = await chooseEngine(ravenSettings(), run.events, vaultWork)
+    run.engine = pick
+    if (pick.why) console.log(`[raven] run ${run.runId.slice(0, 8)} on Claude: ${pick.why}`)
+    if (pick.engine === 'chatgpt') {
+      fresh()
+      onUse({ model: CHATGPT_MODEL, effort: route.effort })
+      setState({
+        status: 'working', tier: route.tier, model: CHATGPT_MODEL, effort: route.effort,
+        statusNote: `${run.fromBrendon ? 'Thinking' : 'Relaying'} · ChatGPT ${chatgptLabel(CHATGPT_MODEL)} · ${route.effort}`,
+      })
+      try {
+        return await runCodex({ prompt, system, effort: route.effort, mcpUrl: MCP_URL, token, timeoutMs: RUN_TIMEOUT_MS, signal: run.ac.signal })
+      } catch (e) {
+        if (run.stopped || run.ac.signal.aborted) throw e
+        const why = codexErrorLine(e).replace(/[.\s]+$/, '')
+        console.warn(`[raven] run ${run.runId.slice(0, 8)}: the ChatGPT run failed (${why}); running it on Claude`)
+        run.engine = { engine: 'claude', why: `ChatGPT failed: ${why}` }
+        if (run.acted > 0) {
+          // what it did with the tools stays done: Claude only looks and answers
+          run.ctx.fromBrendon = false
+          run.mustAnswer = run.fromBrendon
+          ;({ system, prompt } = await buildPrompt(run.events, run.fromBrendon, run.mustAnswer))
+        }
+      }
+    }
     const viaStdin = Buffer.byteLength(prompt, 'utf8') > ARG_PROMPT_MAX
     const hooks = run.fromBrendon ? await writeStopHook(dir, token) : []
     let model = modelFor(route.tier)
@@ -960,7 +993,7 @@ const SESSIONS_NOW = 'He has not seen what the watched sessions wrote: only you 
   + 'Never paste what a session wrote. A job you started that reports it is done: session_stop it in this run (that marks it done) and tell him the result in one line. '
   + 'One of his you reopened (session_recover) whose answer settles what he asked: session_stop it too (it stays not done) and tell him the answer.'
 
-async function buildPrompt(events: AgentEvent[], fromBrendon: boolean, mustAnswer = false): Promise<{ system: string; prompt: string }> {
+async function buildPrompt(events: AgentEvent[], fromBrendon: boolean, mustAnswer = false): Promise<{ system: string; prompt: string; work: string[] }> {
   // his writing rules and Raven's rules note, and the vault notes of what woke it names (lib/raven/vaultMemory.ts)
   const [snapshot, vault] = await Promise.all([ravenLiveSnapshot(), vaultContext(wakingText(events))])
   const system = [ravenBrief({ features: features.filter((f) => f.tools).map((f) => f.id) }), vault.system].filter(Boolean).join('\n\n')
@@ -1000,7 +1033,7 @@ async function buildPrompt(events: AgentEvent[], fromBrendon: boolean, mustAnswe
         'Do a follow-up you were given. When nothing here needs him, your whole final answer is exactly (no reply).',
       ].filter(Boolean).join(' '),
   ].join('\n\n')
-  return { system, prompt }
+  return { system, prompt, work: vault.work }
 }
 
 // -------------------------------------------------------------- start ----

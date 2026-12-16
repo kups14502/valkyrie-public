@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { apiErrorText, fetchImgToken, imgTrusted } from '../../lib/api'
 import {
   RAVEN_FILE_MAX, fetchMsgCount, fetchNeeds, fetchRaven, patchSettings, ravenFileUrl, saveRavenSettings, transcribeRaven, uploadRavenFile, waitMsgChange,
-  type RavenPage, type RavenSettingsPatch,
+  type RavenEngine, type RavenPage, type RavenSettingsPatch,
 } from '../../lib/ravenApi'
 import { DRAFT_PREFIX, RAVEN_THREAD, createDraftStore, draftIds, type DraftFile, type DraftSnap } from './ravenDraft'
 import { toast } from './ui'
@@ -77,7 +77,7 @@ export function useRavenNeeds(on: boolean) {
 const UNREAD_KEY = 'raven-unread'
 
 /** Raven's unread count for the Raven tab's badge (GET /api/msg/count), and the rows on Needs you. */
-export function useRavenUnread(): Live<{ unread: number; needs?: number; forYou?: number }> {
+export function useRavenUnread(): Live<{ unread: number; needs?: number; forYou?: number; engine?: RavenEngine }> {
   return useLive(UNREAD_KEY, fetchMsgCount, 30_000)
 }
 
@@ -112,7 +112,7 @@ export function useSaveRavenSettings() {
       return { before }
     },
     onSuccess: (r) => {
-      qc.setQueryData<RavenPage>(RAVEN_KEY, (cur) => (cur ? { ...cur, settings: r.settings, models: r.models } : cur))
+      qc.setQueryData<RavenPage>(RAVEN_KEY, (cur) => (cur ? { ...cur, settings: r.settings, models: r.models, chatgpt: r.chatgpt ?? cur.chatgpt } : cur))
     },
     onError: (e, _p, ctx) => {
       if (ctx?.before) qc.setQueryData(RAVEN_KEY, ctx.before)

@@ -22,6 +22,7 @@ import { requestIntent } from './shell'
 import { Icon } from './icons'
 import { PhotoLink } from './photo'
 import { Press, cx, toast } from './ui'
+import { ENGINE_NAME, useRavenTone } from './ravenTone'
 import './raven.css'
 
 // Raven everywhere in v2: the composer the Raven screen and the quick sheet
@@ -233,7 +234,7 @@ const RULE_ORDER: RavenRuleKey[] = ['simple', 'complex', 'voice', 'background']
  * Automatic uses. The pick lives on odin (every device shows the same one) and comes with the Raven page.
  */
 export function RavenPick({ page }: { page: RavenPage | undefined }) {
-  const [menu, setMenu] = useState<null | 'model' | 'effort'>(null)
+  const [menu, setMenu] = useState<null | 'engine' | 'model' | 'effort'>(null)
   const [rules, setRules] = useState(false)
   const wrap = useRef<HTMLDivElement>(null)
   const save = useSaveRavenSettings()
@@ -258,6 +259,8 @@ export function RavenPick({ page }: { page: RavenPage | undefined }) {
   const models = page?.models ?? []
   const nameOf = (k: RavenTier) => models.find((m) => m.key === k)?.label ?? k
   const modelText = s.model === 'auto' ? 'Auto' : nameOf(s.model)
+  const engine = s.engine ?? 'claude'
+  const gpt = page?.chatgpt
   const effortText = s.effort === 'auto' ? 'auto' : s.effort
   const pick = (patch: RavenSettingsPatch) => { setMenu(null); save.mutate(patch) }
   const openRules = () => { setMenu(null); setRules(true) }
@@ -296,6 +299,26 @@ export function RavenPick({ page }: { page: RavenPage | undefined }) {
         <Gauge size={13} strokeWidth={1.7} className="vl-icon" aria-hidden />
         <span>{effortText}</span>
       </Press>
+      {/* the engine: Claude (the default) or ChatGPT; work always runs on Claude. Raven's color follows it (kit/ravenTone.ts) */}
+      <Press
+        className="rv-pickb"
+        data-engine={engine}
+        data-on={menu === 'engine' || undefined}
+        aria-haspopup="menu"
+        aria-expanded={menu === 'engine'}
+        aria-label={`Engine: ${ENGINE_NAME[engine]}`}
+        title={engine === 'chatgpt' ? `Raven runs on ChatGPT (${gpt?.label ?? 'Codex'}); work still runs on Claude` : 'Raven runs on Claude'}
+        onPress={() => setMenu((m) => (m === 'engine' ? null : 'engine'))}
+      >
+        <span>{ENGINE_NAME[engine]}</span>
+      </Press>
+      {menu === 'engine' && (
+        <div className="rv-menu" role="menu" aria-label="Engine">
+          {item(engine === 'claude', 'Claude', () => pick({ engine: 'claude' }), 'the model and effort below')}
+          {item(engine === 'chatgpt', 'ChatGPT', () => pick({ engine: 'chatgpt' }),
+            `${gpt?.label ?? 'Codex'}${gpt?.unavailable ? `: ${gpt.unavailable}, runs Claude` : ''}. Work stays on Claude`)}
+        </div>
+      )}
       {menu === 'model' && (
         <div className="rv-menu" role="menu" aria-label="Model">
           {item(s.model === 'auto', 'Automatic', () => pick({ model: 'auto' }), 'per message')}
@@ -483,11 +506,12 @@ export function RavenBadge() {
   const d = useRavenUnread().data
   const n = d?.unread ?? 0
   const needs = d?.needs ?? 0
+  const tone = useRavenTone()
   if (!n && !needs) return null
   return (
     <>
-      {n > 0 && <span className="rv-badge" data-n={n > 99 ? '99+' : String(n)} title={`${n} unread`} aria-hidden />}
-      {needs > 0 && <span className="rv-nbadge" data-n={needs > 99 ? '99+' : String(needs)} title={`${needs} waiting on you`} aria-hidden />}
+      {n > 0 && <span className="rv-badge" {...tone} data-n={n > 99 ? '99+' : String(n)} title={`${n} unread`} aria-hidden />}
+      {needs > 0 && <span className="rv-nbadge" {...tone} data-n={needs > 99 ? '99+' : String(needs)} title={`${needs} waiting on you`} aria-hidden />}
     </>
   )
 }
@@ -509,11 +533,13 @@ export function RavenFab() {
   const unread = useRavenUnread().data?.unread ?? 0
   // the desktop app's own Raven widget is on screen: one Raven button, not two
   const widget = useRavenWidgetOn()
+  const tone = useRavenTone()
   if (vr || widget || NO_FAB.test(pathname)) return null
   const label = unread ? `Message Raven (${unread} unread)` : 'Message Raven'
   return (
     <Press
       className="rv-fab"
+      {...tone}
       data-on={open || undefined}
       data-unread={unread || undefined}
       aria-label={label}
@@ -557,6 +583,7 @@ export function RavenQuick() {
   const draft = useRavenDraft()
   const [sent, setSent] = useState<RavenMsg | null>(null)
   const raven = useRaven(open)
+  const tone = useRavenTone()
   const kb = useKeyboardInset(open)
 
   // the opener runs inside the tap: render open now, then focus, so iOS raises the keyboard
@@ -672,6 +699,7 @@ export function RavenQuick() {
   return createPortal(
     <div
       className="rv-q"
+      {...tone}
       hidden={!open}
       data-sent={sent ? '' : undefined}
       // The box keeps the focus: the tap that opened the sheet still sends its mouse events after it (a

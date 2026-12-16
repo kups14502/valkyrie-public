@@ -164,6 +164,63 @@ fs.appendFileSync(path.join(dir, 'calls.jsonl'), JSON.stringify({ kind, model, e
 `, 0o755)
 w('accounts.json', JSON.stringify([{ id: 'smoke', label: 'Smoke', configDir: path.join(stub, 'cfg') }]))
 w('areas.json', JSON.stringify({ clientAreas: ['east'] }))
+
+// --------------------------------------------------------------- stub codex ---
+// The ChatGPT engine (lib/raven/engine.ts): reads the run's CODEX_HOME (config.toml, auth.json), calls the real
+// raven-mcp endpoint with the token in the config, and writes its answer where -o says. codex-queue.json scripts it.
+
+w('codex', `#!/usr/bin/env node
+const fs = require('fs'), path = require('path')
+const dir = ${JSON.stringify(stub)}
+const args = process.argv.slice(2)
+const home = process.env.CODEX_HOME
+const readJson = (f, d) => { try { return JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')) } catch { return d } }
+const cfg = fs.readFileSync(path.join(home, 'config.toml'), 'utf8')
+const auth = JSON.parse(fs.readFileSync(path.join(home, 'auth.json'), 'utf8'))
+const url = JSON.parse(/^url = (".*")$/m.exec(cfg)[1])
+const token = JSON.parse(/"X-Raven-Token" = (".*?") }/.exec(cfg)[1])
+const model = JSON.parse(/^model = (".*")$/m.exec(cfg)[1])
+const effort = (/^model_reasoning_effort = (".*")$/m.exec(cfg) || [])[1]
+const sys = JSON.parse(/^developer_instructions = (".*")$/m.exec(cfg)[1])
+const out = args[args.indexOf('-o') + 1]
+const prompt = fs.readFileSync(0, 'utf8')
+const n = readJson('codex-count.json', 0) + 1
+fs.writeFileSync(path.join(dir, 'codex-count.json'), JSON.stringify(n))
+const queue = readJson('codex-queue.json', [])
+const entry = queue.shift() || { result: 'ok' }
+fs.writeFileSync(path.join(dir, 'codex-queue.json'), JSON.stringify(queue))
+fs.writeFileSync(path.join(dir, 'last-codex.json'), JSON.stringify({ args, home, model, effort: effort ? JSON.parse(effort) : null, sys, prompt, refresh: auth.tokens.refresh_token,
+  apiKey: auth.OPENAI_API_KEY, shellOff: /^shell_tool = false$/m.test(cfg), envKeys: Object.keys(process.env) }))
+;(async () => {
+  const results = []
+  for (const s of entry.steps || []) {
+    const r = await fetch(url, { method: 'POST', headers: { 'X-Raven-Token': token, 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: s.tool, arguments: s.args || {} } }) })
+    const j = await r.json().catch(() => ({ status: r.status }))
+    results.push({ tool: s.tool, status: r.status, isError: j.result ? j.result.isError : undefined, text: ((j.result && j.result.content) || []).map((c) => c.text).join('') })
+    process.stdout.write(JSON.stringify({ type: 'item.completed', item: { type: 'mcp_tool_call', tool: s.tool } }) + '\\n')
+  }
+  fs.writeFileSync(path.join(dir, 'codex-results-' + n + '.json'), JSON.stringify(results))
+  if (entry.fail) {
+    process.stdout.write(JSON.stringify({ type: 'turn.failed', error: { message: entry.fail } }) + '\\n')
+    process.exit(1)
+  }
+  process.stdout.write(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: entry.result } }) + '\\n')
+  fs.writeFileSync(out, entry.result)
+})()
+`, 0o755)
+const jwt = (exp: number) => `x.${Buffer.from(JSON.stringify({ exp: Math.floor(exp / 1000) })).toString('base64url')}.y`
+const signinHome = path.join(stub, 'chatgpt-signin')
+fs.mkdirSync(signinHome, { recursive: true })
+const writeSignin = (exp: number) => fs.writeFileSync(path.join(signinHome, 'auth.json'),
+  JSON.stringify({ auth_mode: 'chatgpt', OPENAI_API_KEY: null, tokens: { id_token: 'i', access_token: jwt(exp), refresh_token: 'HIS-REAL-REFRESH', account_id: 'a' }, last_refresh: '2026-12-15T01:14:01Z' }))
+writeSignin(Date.now() + 5 * 86_400_000)
+const clientsDir = path.join(stub, 'vault-clients')
+fs.mkdirSync(clientsDir, { recursive: true })
+for (const f of ['Bluebird Clinic.md', 'Example Partners (EXP&Co).md', 'Index MOC.md']) fs.writeFileSync(path.join(clientsDir, f), '# note')
+const codexQueue = (...entries: unknown[]) => w('codex-queue.json', JSON.stringify(entries))
+const codexCount = (): number => rj('codex-count.json', 0)
+const lastCodex = (): any => rj('last-codex.json', {})
 const calls = (): any[] => { try { return fs.readFileSync(path.join(stub, 'calls.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) } catch { return [] } }
 const queue = (...entries: unknown[]) => w('queue-raven.json', JSON.stringify(entries))
 const router = (r: unknown) => w('router.json', JSON.stringify(r))
@@ -193,6 +250,10 @@ Object.assign(process.env, {
   PROJECT_AREAS_FILE: path.join(stub, 'areas.json'),
   LILKUPS_BIN: '/bin/true',
   LILKUPS_STORE: path.join(stub, 'reminders.json'),
+  RAVEN_CODEX_BIN: path.join(stub, 'codex'),
+  CHATGPT_CODEX_HOME: signinHome,
+  RAVEN_CODEX_RUNS: path.join(stub, 'codex-runs'),
+  RAVEN_VAULT_CLIENTS: clientsDir,
 })
 const store = await import('../src/lib/agentsStore.ts')
 const agents = await import('../src/lib/agents.ts')
@@ -1224,6 +1285,118 @@ check('restart: its message runs once more, as his (router ran, replyTo kept)', 
   const wp = lastRaven().prompt ?? ''
   check('schedule: a day check gets its orders', wp.includes('Your day check (9:00 AM ET, 2026-12-09): you may start 1 job(s)')
     && wp.includes('Your day check woke you') && wp.includes('each feature') && !wp.includes('Your night shift woke you'), wp.slice(0, 1500))
+}
+
+
+// ------------------------------------------------------- the engine switch ---
+// Brendon, 2026-12-15: Raven runs on Claude or ChatGPT (Codex), his pick; work stays on Claude; a failed ChatGPT run
+// goes to Claude with why.
+{
+  let [est, ev] = await j('GET', '/raven/settings')
+  check('engine: Claude by default, ChatGPT model offered', est === 200 && ev.settings.engine === 'claude' && ev.chatgpt?.model === 'gpt-6.3-astra' && ev.chatgpt.label === 'GPT-6.3-Astra' && !ev.chatgpt.unavailable, ev)
+  ;[est] = await j('POST', '/raven/settings', { engine: 'gemini' })
+  check('engine: an unknown engine is refused', est === 400 && pickMod.ravenSettings().engine === 'claude', est)
+  ;[est, ev] = await j('POST', '/raven/settings', { engine: 'chatgpt' })
+  check('engine: ChatGPT saved, the rest of the pick kept', est === 200 && ev.settings.engine === 'chatgpt' && ev.settings.rules.complex.model === 'opus', ev.settings)
+  const [, cnt] = await j('GET', '/msg/count')
+  check('engine: the badge poll carries it (every Raven surface colors by it)', cnt.engine === 'chatgpt', cnt)
+
+  // a personal message: Codex runs it, with the raven tools, and its answer is the reply. The smoke's earlier lines
+  // (tickets, East) are pushed out of the few the follow-up check reads first.
+  for (let i = 0; i < 6; i++) store.addMessage({ channelId: 'raven', author: 'raven', text: `filler ${i}`, meta: {} })
+  let c0 = codexCount(), r0 = ravenCount()
+  router({ answer: '{"kind":"simple","why":"a quick look"}' })
+  codexQueue({ steps: [{ tool: 'now' }], result: 'CODEX-ANSWER: all quiet.' })
+  await j('POST', '/raven/messages', { text: 'what is going on with my servers tonight' })
+  await until(() => lastRavenMsg()?.text.startsWith('CODEX-ANSWER'))
+  await ravenIdle()
+  let lm = lastRavenMsg()
+  const lc = lastCodex()
+  const cres = rj(`codex-results-${codexCount()}.json`, [])
+  check('engine chatgpt: Codex ran it, Claude did not', codexCount() === c0 + 1 && ravenCount() === r0, { codex: codexCount() - c0, claude: ravenCount() - r0 })
+  check('engine chatgpt: the reply is posted with engine and model', lm?.text === 'CODEX-ANSWER: all quiet.' && lm.meta.engine === 'chatgpt' && lm.meta.model === 'gpt-6.3-astra'
+    && lm.meta.effort === 'low' && lm.meta.rule === 'simple' && !lm.meta.asked && !lm.meta.engineWhy, lm?.meta)
+  check('engine chatgpt: a raven tool answered over MCP with the run token', cres.length === 1 && cres[0].status === 200 && !cres[0].isError && /Agents|Tasks/.test(cres[0].text), cres)
+  check('engine chatgpt: the same brief and prompt (system, notebook, thread, snapshot)', /Raven/.test(lc.sys) && lc.prompt.includes('## What woke you') && lc.prompt.includes('## Your notebook')
+    && lc.prompt.includes('what is going on with my servers tonight') && lc.prompt.includes('## Live snapshot'), lc.prompt?.slice(0, 600))
+  check('engine chatgpt: his sign-in can never rotate (placeholder refresh token, no API key, no shell)', lc.refresh === 'odin-raven-no-refresh' && lc.apiKey === null && lc.shellOff
+    && JSON.parse(fs.readFileSync(path.join(signinHome, 'auth.json'), 'utf8')).tokens.refresh_token === 'HIS-REAL-REFRESH', { refresh: lc.refresh, shellOff: lc.shellOff })
+  check('engine chatgpt: Codex gets none of this process\'s keys', !lc.envKeys.some((k: string) => /KEY|TOKEN|SECRET|PASSWORD|VAPID/i.test(k)), lc.envKeys)
+  check('engine chatgpt: the run\'s own CODEX_HOME is gone after', !fs.existsSync(lc.home) && lc.home.startsWith(path.join(stub, 'codex-runs')), lc.home)
+
+  // work stays on Claude: his message names a client
+  c0 = codexCount(); r0 = ravenCount()
+  queue({ result: 'CLAUDE-WORK: noted.' })
+  await j('POST', '/raven/messages', { text: 'remind me what we promised EXP&Co last week' })
+  await until(() => lastRavenMsg()?.text.startsWith('CLAUDE-WORK'))
+  await ravenIdle()
+  lm = lastRavenMsg()
+  check('work: a message naming a client runs on Claude', codexCount() === c0 && ravenCount() === r0 + 1 && lm?.meta.engine === 'claude' && /work stays on Claude: his message names EXP&Co/.test(lm.meta.engineWhy ?? ''), lm?.meta)
+
+  // his follow-up with no name in it, right under that work talk, stays on Claude too
+  c0 = codexCount(); r0 = ravenCount()
+  queue({ result: 'CLAUDE-FOLLOW: done.' })
+  await j('POST', '/raven/messages', { text: 'yes, do that' })
+  await until(() => lastRavenMsg()?.text.startsWith('CLAUDE-FOLLOW'))
+  await ravenIdle()
+  lm = lastRavenMsg()
+  check('work: his follow-up to a work talk stays on Claude', codexCount() === c0 && ravenCount() === r0 + 1 && /follows (his message|thread message)/.test(lm?.meta.engineWhy ?? ''), lm?.meta)
+
+  // a wake from a work-area agent (east-triage, area east) runs on Claude, whatever its words
+  c0 = codexCount(); r0 = ravenCount()
+  const engineMod = await import('../src/lib/raven/engine.ts')
+  const why = await engineMod.workReason([{ id: 1, agentId: 'raven', kind: 'agent_reply', payload: { from: 'east-triage', text: 'status changed' }, hop: 1, createdAt: new Date().toISOString(), runId: null } as any])
+  check('work: an east agent\'s reply is work', /a east agent|@east-triage/.test(why ?? ''), why)
+  queue({ result: 'CLAUDE-AGENT: seen it.' })
+  hooks.wakeRavenWith('agent_reply', { messageId: 1, from: 'east-triage', name: 'East Triage', text: 'status changed', hop: 1 })
+  await until(() => ravenCount() > r0)
+  await ravenIdle()
+  check('work: an agent reply from a work area runs on Claude', codexCount() === c0 && ravenCount() === r0 + 1 && /woken by @east-triage/.test(lastRavenMsg()?.meta.engineWhy ?? ''), lastRavenMsg()?.meta)
+  // a session whose name names work
+  const sw = await engineMod.workReason([{ id: 2, agentId: 'raven', kind: 'session_reply', payload: { label: 'Bluebird Clinic printer', said: [{ text: 'fixed' }] }, hop: 0, createdAt: new Date().toISOString(), runId: null } as any])
+  check('work: a session named for a client is work', /Bluebird Clinic/.test(sw ?? ''), sw)
+  const personal = await engineMod.workReason([{ id: 3, agentId: 'raven', kind: 'message', payload: { from: 'brendon', text: 'add oat milk to my Whole Foods cart' }, hop: 0, createdAt: new Date().toISOString(), runId: null } as any])
+  check('work: a personal message is not work', personal === null, personal)
+  check('work: a MOC note is no client', !engineMod.vaultClientNames(clientsDir).some((n) => /MOC/.test(n)) && engineMod.vaultClientNames(clientsDir).includes('EXP&Co'), engineMod.vaultClientNames(clientsDir))
+
+  // a ChatGPT run that fails goes on Claude, and says why
+  await sleep(50)
+  store.addMessage({ channelId: 'raven', author: 'raven', text: 'spacer', meta: {} })
+  c0 = codexCount(); r0 = ravenCount()
+  codexQueue({ fail: "You've hit your usage limit. Upgrade or try again later." })
+  queue({ result: 'CLAUDE-FALLBACK: here.' })
+  // far enough from the work talk above: none of the last lines names work
+  for (let i = 0; i < 6; i++) store.addMessage({ channelId: 'raven', author: 'raven', text: `filler ${i}`, meta: {} })
+  await j('POST', '/raven/messages', { text: 'what is the weather like' })
+  await until(() => lastRavenMsg()?.text.startsWith('CLAUDE-FALLBACK'))
+  await ravenIdle()
+  lm = lastRavenMsg()
+  check('fallback: a failed ChatGPT run is run on Claude', codexCount() === c0 + 1 && ravenCount() === r0 + 1 && lm?.meta.engine === 'claude'
+    && /ChatGPT failed: its usage limit is reached/.test(lm.meta.engineWhy ?? '') && /^claude-/.test(lm.meta.model ?? ''), lm?.meta)
+
+  // an expired sign-in: straight to Claude, Codex never started
+  writeSignin(Date.now() + 10 * 60_000)
+  c0 = codexCount(); r0 = ravenCount()
+  queue({ result: 'CLAUDE-EXPIRED: here.' })
+  await j('POST', '/raven/messages', { text: 'tell me a joke' })
+  await until(() => lastRavenMsg()?.text.startsWith('CLAUDE-EXPIRED'))
+  await ravenIdle()
+  lm = lastRavenMsg()
+  check('fallback: an expiring sign-in is never used', codexCount() === c0 && ravenCount() === r0 + 1 && /ChatGPT not ready: .*expired/.test(lm?.meta.engineWhy ?? ''), lm?.meta)
+  ;[, ev] = await j('GET', '/raven/settings')
+  check('engine: the picker says why ChatGPT cannot run', /expired/.test(ev.chatgpt?.unavailable ?? ''), ev.chatgpt)
+  writeSignin(Date.now() + 5 * 86_400_000)
+
+  // back to Claude: his runs go there with no note
+  ;[est, ev] = await j('POST', '/raven/settings', { engine: 'claude' })
+  c0 = codexCount(); r0 = ravenCount()
+  queue({ result: 'CLAUDE-AGAIN: hi.' })
+  await j('POST', '/raven/messages', { text: 'hello again' })
+  await until(() => lastRavenMsg()?.text.startsWith('CLAUDE-AGAIN'))
+  await ravenIdle()
+  lm = lastRavenMsg()
+  check('engine claude: runs on Claude, no note', est === 200 && codexCount() === c0 && ravenCount() === r0 + 1 && lm?.meta.engine === 'claude' && !lm.meta.engineWhy, lm?.meta)
+  router({})
 }
 
 // a run he did not start stops short of the cap: the last runs of the hour stay his

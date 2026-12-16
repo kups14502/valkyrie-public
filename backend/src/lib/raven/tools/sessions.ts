@@ -3,6 +3,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { z } from 'zod'
 import { bump, getKv, setKv } from '../../agentsStore.js'
 import { failRunsForTmux } from '../../projectsStore.js'
+import { sessionArea } from '../../projectAreas.js'
 import { RECOVERED_KEEP_MS, RECOVERED_KEY, noteRavenStarted, ravenStartedIds, recoveredMap } from '../../sessionOrigin.js'
 import { paneLimitState } from '../../accountSwitchCore.js'
 import type { LaunchTargetInfo } from '../../../routes/hostLaunch.js'
@@ -154,6 +155,18 @@ async function boardForId(): Promise<{ rows: BoardRow[]; age: number } | null> {
   if (rows) return { rows, age: 0 }
   if (boardGood && io.now() - boardGood.at < BOARD_GOOD_MS) return { rows: boardGood.rows, age: io.now() - boardGood.at }
   return null
+}
+
+/**
+ * The Desk's area for one conversation (a work row split into its business by its folder, lib/projectAreas.ts), or
+ * null when the board does not list it. Raven's engine switch reads it: a work session's lines always go to Claude.
+ */
+export async function sessionAreaById(sessionId: string): Promise<string | null> {
+  if (!UUID_RE.test(sessionId)) return null
+  const b = await boardForId().catch(() => null)
+  const r = b?.rows.find((x) => rowId(x) === sessionId)
+  if (!r || typeof r.area !== 'string' || !r.area) return null
+  return sessionArea(r.area, typeof r.cwd === 'string' ? r.cwd : '')
 }
 
 const isMainTarget = (t: LaunchTargetInfo) => t.phone && !t.project && t.exists

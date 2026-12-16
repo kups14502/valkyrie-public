@@ -15,12 +15,14 @@ export type RavenPickEffort = 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 export type RavenRuleKey = 'simple' | 'complex' | 'voice' | 'background'
 export type RavenRule = { model: RavenTier; effort: RavenPickEffort }
 /** His model and effort pick (backend lib/raven/settings.ts), the same on every device. */
-export type RavenSettings = { model: RavenTier | 'auto'; effort: RavenPickEffort | 'auto'; rules: Record<RavenRuleKey, RavenRule> }
+/** What Raven's runs run on (backend lib/raven/engine.ts): Claude, or ChatGPT through Codex; work always runs on Claude. */
+export type RavenEngine = 'claude' | 'chatgpt'
+export type RavenSettings = { engine?: RavenEngine; model: RavenTier | 'auto'; effort: RavenPickEffort | 'auto'; rules: Record<RavenRuleKey, RavenRule> }
 /** One model in the picker; `unavailable` says why odin's accounts refused it lately ("needs usage credits"), `fallback` what runs instead. */
 export type RavenModelInfo = { key: RavenTier; id: string; label: string; unavailable?: string; fallback?: string }
 /** A change to the pick: either part, any rule's model or effort, or reset (the rules' defaults). */
 export type RavenSettingsPatch = {
-  model?: RavenSettings['model']; effort?: RavenSettings['effort']; rules?: Partial<Record<RavenRuleKey, Partial<RavenRule>>>; reset?: boolean
+  engine?: RavenEngine; model?: RavenSettings['model']; effort?: RavenSettings['effort']; rules?: Partial<Record<RavenRuleKey, Partial<RavenRule>>>; reset?: boolean
 }
 export type RavenStatus = 'idle' | 'routing' | 'working' | 'error'
 
@@ -97,6 +99,9 @@ export type RavenMeta = {
   rule?: RavenRuleKey
   /** the model id wanted when another ran in its place */
   asked?: string
+  /** the engine that wrote it (absent: Claude), and why Claude ran when ChatGPT was picked */
+  engine?: RavenEngine
+  engineWhy?: string
   replyTo?: number
   files?: RavenFile[]
   relay?: RavenRelay
@@ -184,6 +189,8 @@ export type RavenState = {
   /** his model and effort pick and the models it offers (absent from a backend before the picker) */
   settings?: RavenSettings
   models?: RavenModelInfo[]
+  /** the ChatGPT engine's model, and why it cannot run now (absent from a backend before the engine switch) */
+  chatgpt?: { model: string; label: string; unavailable?: string }
 }
 
 export type RavenPage = RavenState & { messages: RavenMsg[] }
@@ -216,7 +223,7 @@ export const transcribeRaven = async (clip: Blob): Promise<string> =>
   String((await api.post<{ text: string }>('/raven/transcribe', clip, { headers: { 'Content-Type': clip.type || 'audio/webm' }, timeout: 150_000 })).data.text ?? '')
 
 export const saveRavenSettings = async (patch: RavenSettingsPatch) =>
-  (await api.post<{ settings: RavenSettings; models: RavenModelInfo[] }>('/raven/settings', patch)).data
+  (await api.post<{ settings: RavenSettings; models: RavenModelInfo[]; chatgpt?: RavenState['chatgpt'] }>('/raven/settings', patch)).data
 
 /** The rules Automatic starts with (the backend's DEFAULT_RAVEN_SETTINGS), for Reset before the answer comes. */
 export const DEFAULT_RAVEN_RULES: RavenSettings['rules'] = {
@@ -230,7 +237,7 @@ export const DEFAULT_RAVEN_RULES: RavenSettings['rules'] = {
 export function patchSettings(s: RavenSettings, p: RavenSettingsPatch): RavenSettings {
   const rules = { ...(p.reset ? DEFAULT_RAVEN_RULES : s.rules) }
   for (const [k, v] of Object.entries(p.rules ?? {}) as [RavenRuleKey, Partial<RavenRule>][]) rules[k] = { ...rules[k], ...v }
-  return { model: p.model ?? s.model, effort: p.effort ?? s.effort, rules }
+  return { engine: p.engine ?? s.engine, model: p.model ?? s.model, effort: p.effort ?? s.effort, rules }
 }
 
 /** Resolves when anything in Messages changed after `since` (or after about 25 s). */
@@ -238,7 +245,7 @@ export const waitMsgChange = async (since: number, signal: AbortSignal): Promise
   (await api.get<{ seq: number }>('/msg/changes', { params: { since }, signal, timeout: 40_000 })).data.seq
 
 /** The Messages badge: Raven's unread count is in `unread`, the rows on Needs you in `needs` (absent from an older backend). */
-export const fetchMsgCount = async (): Promise<{ unread: number; notify?: number; pending?: number; needs?: number; forYou?: number }> =>
+export const fetchMsgCount = async (): Promise<{ unread: number; notify?: number; pending?: number; needs?: number; forYou?: number; engine?: RavenEngine }> =>
   (await api.get('/msg/count')).data
 
 // ---------- Needs you (backend lib/raven/needs.ts) ----------
@@ -352,6 +359,8 @@ export function modelLabel(model: string | null | undefined, tier?: string | nul
   if (model) {
     const m = /^claude-(haiku|sonnet|opus|fable)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/.exec(model)
     if (m) return `${TIER_NAME[m[1]]} ${m[2]}${m[3] ? `.${m[3]}` : ''}`
+    // ChatGPT's Codex models: "gpt-6.3-astra" -> "GPT-6.3-Astra"
+    if (/^gpt-/i.test(model)) return model.split('-').map((p, i) => (i === 0 ? p.toUpperCase() : p.charAt(0).toUpperCase() + p.slice(1))).join('-')
     return model
   }
   return tier ? TIER_NAME[tier] ?? tier : ''
@@ -372,7 +381,8 @@ export function replyMetaLine(meta: RavenMeta, createdAt: string, opts: { time?:
 /** The reply line's tooltip: how it was chosen. */
 export function replyMetaTitle(meta: RavenMeta): string | undefined {
   const how = meta.rule ? `Automatic, ${meta.rule === 'background' ? 'a run you did not start' : `${meta.rule} message`}` : meta.model ? 'Your pick' : ''
-  return [how, meta.why && meta.why !== 'your pick' ? meta.why : ''].filter(Boolean).join(': ') || undefined
+  const engine = meta.engine === 'chatgpt' ? 'ChatGPT' : meta.engineWhy ? `Claude (${meta.engineWhy})` : ''
+  return [[how, meta.why && meta.why !== 'your pick' ? meta.why : ''].filter(Boolean).join(': '), engine].filter(Boolean).join('. ') || undefined
 }
 
 /** The header's live line: "idle", "thinking · Sonnet 5.5 · high", "relaying", or the error. */

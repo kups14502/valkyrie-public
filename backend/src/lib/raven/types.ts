@@ -29,7 +29,11 @@ export type RavenRuleKey = 'simple' | 'complex' | 'voice' | 'background'
 export type RavenRule = { model: RavenTier; effort: RavenPickEffort }
 
 /** Brendon's pick in the Raven tab (kv `raven:settings`, so every device shares it): a model and an effort, each fixed or automatic. */
+/** What Raven's runs run on (Brendon, 2026-12-15): Claude (the default) or ChatGPT through the Codex CLI. Work always runs on Claude. */
+export type RavenEngine = 'claude' | 'chatgpt'
+
 export type RavenSettings = {
+  engine: RavenEngine
   model: RavenTier | 'auto'
   effort: RavenPickEffort | 'auto'
   /** what Automatic uses for each kind of run */
@@ -70,6 +74,10 @@ export type RavenMeta = {
   rule?: RavenRuleKey
   /** the model id that was wanted, when another ran in its place (unknown to the CLI, or it needs usage credits) */
   asked?: string
+  /** which engine wrote the reply; absent on older messages (Claude) */
+  engine?: RavenEngine
+  /** ChatGPT was picked but this run went to Claude: why (a work area, or the ChatGPT run failed) */
+  engineWhy?: string
   /** the message Brendon wrote that this answers */
   replyTo?: number
   /** files on a message (Brendon's attachments) */

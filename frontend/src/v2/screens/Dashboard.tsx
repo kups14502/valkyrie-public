@@ -32,6 +32,7 @@ import { clockOf, dueLabel, dueState } from '../../lib/taskDue'
 import { taskKey, type Task } from '../../lib/tasksApi'
 import { CalendarSheet, type CalendarOpen } from './Calendar'
 import { RAVEN_KEY, addToThread, refreshRavenUnread, useRaven, useRavenDraft, type DraftSnap } from '../kit/ravenStore'
+import { useRavenTone } from '../kit/ravenTone'
 import { markRavenRead, ravenBusy, ravenStatusText, sendRaven, type RavenMsg } from '../../lib/ravenApi'
 import './dashboard.css'
 
@@ -1654,6 +1655,8 @@ function lastTurns(messages: RavenMsg[], n: number): Turn[] {
  * Ctrl+Shift+Space and the palette's "Message Raven" focus the box.
  */
 function RavenBlock({ active, i, turns = 1 }: { active: boolean; i: number; turns?: number }) {
+  // Raven's color follows its engine: orange on Claude, purple on ChatGPT (kit/ravenTone.ts)
+  const tone = useRavenTone()
   const { go } = useShell()
   const qc = useQueryClient()
   // the long-poll only while a reply is due (below); otherwise the slow re-read and the app coming back to the front
@@ -1737,7 +1740,7 @@ function RavenBlock({ active, i, turns = 1 }: { active: boolean; i: number; turn
 
   return (
     // a boxed panel like Calendar, so the chat reads apart from the plain sections around it (his ask, 11-19)
-    <section ref={sec} className="vl-panel hm-sec hm-rv" data-dense="" data-lit={busy || undefined} data-turns={turns > 1 || undefined} aria-label="Raven">
+    <section ref={sec} className="vl-panel hm-sec hm-rv" {...tone} data-dense="" data-lit={busy || undefined} data-turns={turns > 1 || undefined} aria-label="Raven">
       <Press className="hm-head hm-rv-head vl-build" style={bi(i)} onPress={() => go(RAVEN)} aria-label={`Raven${page || failed ? `, ${status}` : ''}, open the conversation`}>
         <span className="hm-head-label" data-lit={busy || undefined}><HIcon name="raven" lit={busy} />Raven</span>
         <span className="hm-head-value hm-rv-status" data-busy={busy || undefined} data-state={failed ? 'error' : page?.status} title={status}>
